@@ -9,7 +9,7 @@ namespace PhoneDots;
 public enum NoiseRemoval { Off, Light, Strong }
 
 // Saved in the settings file as numbers: add new ones at the end
-public enum VoiceEffect { None, Deep, High, Robot, Radio, Woman, WarmWoman, BrightWoman, Man, DeepMan, CalmMan }
+public enum VoiceEffect { None, Deep, High, Robot, Radio, Woman, WarmWoman, BrightWoman, Man, DeepMan, CalmMan, Child }
 
 /// <summary>
 /// Everything that happens to the phone's audio before it reaches the cable: noise removal, voice effect,
@@ -98,7 +98,7 @@ public sealed class VoiceProcessor : IDisposable
     public bool LoadingRealVoice => _loadingRealVoice;
 
     /// <summary>For diagnostics: how the converter is keeping up.</summary>
-    public string RealVoiceStats => _realVoice is { } v ? $"{v.AverageMs:F0} ms average, {v.SlowestMs:F0} ms slowest per 100 ms, {v.Underruns} gaps" : "off";
+    public string RealVoiceStats => _realVoice is { } v ? $"{v.AverageMs:F0} ms average, {v.SlowestMs:F0} ms slowest per 80 ms, {v.Underruns} gaps" : "off";
 
     /// <summary>0 = off, 1 = low, 2 = medium, 3 = high.</summary>
     public int GateLevel { get => _gateLevel; set => _gateLevel = value; }
@@ -271,7 +271,7 @@ public sealed class VoiceProcessor : IDisposable
 
     /// <summary>
     /// Points the converter at the chosen voice, loading it in the background the first time.
-    /// It is unloaded again when no real voice is chosen, which frees the graphics memory for games.
+    /// It is unloaded again when no real voice is chosen, which frees its memory.
     /// </summary>
     private void UseRealVoice()
     {
@@ -298,7 +298,7 @@ public sealed class VoiceProcessor : IDisposable
     }
 
     private void Aim(RealVoice voice, VoiceChoice choice) =>
-        voice.Choose(choice.Speaker, choice.Pitch * MathF.Pow(2, _pitchShift / 12f));
+        voice.Choose(choice.Person, choice.Size * MathF.Pow(2, _pitchShift / 12f));
 
     private void LoadRealVoice()
     {
@@ -306,7 +306,7 @@ public sealed class VoiceProcessor : IDisposable
         Exception? error = null;
         try
         {
-            voice = new RealVoice();
+            voice = RealVoice.Load();
             voice.Failed += ex => Task.Run(() => DropRealVoice(ex));
         }
         catch (Exception ex)
@@ -329,7 +329,7 @@ public sealed class VoiceProcessor : IDisposable
         else if (unwanted == null) RealVoiceReady?.Invoke();
     }
 
-    /// <summary>After a graphics driver reset one new start is tried, then the voice is turned off.</summary>
+    /// <summary>If it breaks, a new start is tried a few times, then the voice is turned off.</summary>
     private void DropRealVoice(Exception ex)
     {
         RealVoice? broken;

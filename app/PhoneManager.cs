@@ -71,7 +71,7 @@ public enum WindowSize { Full, Card, Bar }
 
 public class AppSettings
 {
-    public const int CurrentVersion = 4;
+    public const int CurrentVersion = 5;
 
     public int Version { get; set; } // 0 in files written before versions existed
     public List<SavedPhone> Phones { get; set; } = new();
@@ -87,7 +87,7 @@ public class AppSettings
     public NoiseRemoval NoiseRemoval { get; set; }
     public VoiceEffect VoiceEffect { get; set; }
 
-    /// <summary>Semitones added to the chosen real voice.</summary>
+    /// <summary>Semitones that the chosen real voice is moved by.</summary>
     public int VoicePitch { get; set; }
     public int Volume { get; set; } = 100;
     public int PushToTalkKey { get; set; } // Windows virtual-key code, 0=Off
@@ -155,6 +155,8 @@ public class PhoneManager
         Settings.RemoveNoise = null;
         if (Settings.ConnectOnStart == true) Settings.StartWith = Sides.Mic;
         Settings.ConnectOnStart = null;
+        if (Settings.Version < 5) Settings.VoicePitch = 0; // was set by ear for voices that are gone
+        Settings.VoiceEffect = VoiceCatalog.Current(Settings.VoiceEffect);
         Settings.Version = AppSettings.CurrentVersion;
     }
 

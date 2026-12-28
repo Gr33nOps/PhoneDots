@@ -63,39 +63,6 @@ internal static class Tools
     }
 }
 
-/// <summary>What the voice models run on: the graphics card through Vulkan, which NVIDIA, AMD and Intel all have. Processors are several times too slow.</summary>
-internal static class VoiceHardware
-{
-    public const string TooSlow = "This graphics card is too slow for real voices";
-    private static readonly Lazy<OrtEpDevice?> Card = new(() =>
-    {
-        try
-        {
-            setenv("ORT_DISABLE_TELEMETRY", "1", 1); // the plugin would send usage data to Microsoft; it reads this while loading
-            var engine = OrtEnv.Instance();
-            engine.DisableTelemetryEvents();
-            engine.RegisterExecutionProviderLibrary("webgpu", Path.Combine(AppContext.BaseDirectory, "libonnxruntime_providers_webgpu.so"));
-            return engine.GetEpDevices().FirstOrDefault(device => device.EpName == "WebGpuExecutionProvider");
-        }
-        catch (Exception ex)
-        {
-            Log.Write($"Graphics card: {ex.Message}");
-            return null;
-        }
-    });
-
-    [System.Runtime.InteropServices.DllImport("libc")]
-    private static extern int setenv(string name, string value, int overwrite); // .NET's own way isn't seen by libraries
-
-    public static SessionOptions Options()
-    {
-        if (Card.Value is not { } card) throw new NotSupportedException("Real voices need a graphics card with Vulkan");
-        var options = new SessionOptions { LogSeverityLevel = OrtLoggingLevel.ORT_LOGGING_LEVEL_ERROR };
-        options.AppendExecutionProvider(OrtEnv.Instance(), new[] { card }, new Dictionary<string, string>());
-        return options;
-    }
-}
-
 /// <summary>
 /// Measures how fast a phone answers. .NET would start the ping program each time, so this asks directly:
 /// with an ICMP socket, which Ubuntu and Mint allow, or else with a packet to a closed port, which is refused at once.

@@ -2,7 +2,7 @@
 
 You need the .NET 9 SDK or newer and Python 3.
 
-The voice models and two native libraries are too large for Git. Fetch them first (about 340 MB):
+The voice models and two native libraries are too large for Git. Fetch them first (about 170 MB):
 
     python packaging/get-files.py
 
@@ -21,9 +21,8 @@ You also need [Inno Setup](https://jrsoftware.org/isinfo.php) and the unpacked W
 
 ## Linux downloads
 
-These can be made on Windows too. You also need `pip install numpy onnx` and the unpacked Linux release of scrcpy.
+These can be made on Windows too. You also need the unpacked Linux release of scrcpy.
 
-    python packaging/linux/voices.py
     dotnet publish app/PhoneDots.csproj -c Release -r linux-x64 -o build/linux
     python packaging/linux/package.py build/linux <scrcpy folder> dist
 

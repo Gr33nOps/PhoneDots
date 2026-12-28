@@ -8,7 +8,7 @@ APP is what dotnet published, SCRCPY the unpacked scrcpy release for Linux (gith
 import gzip, io, os, sys, tarfile, time
 from pathlib import Path
 
-VERSION = "1.0.0"
+VERSION = "1.1.0"
 app, scrcpy, out = map(Path, sys.argv[1:4])
 here = Path(__file__).parent
 root = here.parent.parent

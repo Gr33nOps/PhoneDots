@@ -335,7 +335,7 @@ public sealed class VoicePage : TilePage
             }
             if (group.Any(v => v.IsReal))
             {
-                var pitch = Amount("VoicePitch", "Pitch", -5, 5, () => s.VoicePitch, v => { s.VoicePitch = v; engine.Voice.PitchShift = v; engine.SaveSoon(); }, v => v > 0 ? $"+{v}" : v.ToString());
+                var pitch = Amount("VoicePitch", "Pitch", -3, 3, () => s.VoicePitch, v => { s.VoicePitch = v; engine.Voice.PitchShift = v; engine.SaveSoon(); }, v => v > 0 ? $"+{v}" : v.ToString());
                 var status = Ui.Label("", "TextSmall", "Dim").Named("VoiceStatus");
                 status.TextWrapping = TextWrapping.Wrap;
                 OnRefresh(() =>

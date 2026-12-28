@@ -34,6 +34,7 @@ public sealed class MicSource : IDisposable
     /// <summary>This phone's own loudness, 0 to 1.</summary>
     public volatile float Level = 1f;
 
+    private readonly GapFiller _gaps = new();
     internal readonly float[] Mono = new float[CableMixer.ChunkFrames];
     internal float Power, Gain;
     internal bool Heard;
@@ -83,6 +84,7 @@ public sealed class MicSource : IDisposable
         if (!_full.Wait(waitMs)) return false;
         var stereo = MemoryMarshal.Cast<byte, float>(_chunk.AsSpan());
         for (int i = 0; i < Mono.Length; i++) Mono[i] = (stereo[2 * i] + stereo[2 * i + 1]) * 0.5f;
+        _gaps.Process(Mono);
         _empty.Release();
         return true;
     }

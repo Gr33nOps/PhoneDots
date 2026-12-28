@@ -5,11 +5,11 @@ import urllib.request
 import zipfile
 from pathlib import Path
 
-URL = "https://github.com/Gr33nOps/PhoneDots/releases/download/v1.0.0/PhoneDots-build-files.zip"
-SHA256 = "f3646d21cb667dbd1bf2e83d8a5a0e0963e0f691cef456211ea0e445b2bf6990"
+URL = "https://github.com/Gr33nOps/PhoneDots/releases/download/v1.1.0/PhoneDots-build-files-1.1.0.zip"
+SHA256 = "61e4cc2c30f9d2b2644bc0e5056813921668e2362f7866b2348d9d678b7b4e93"
 
 root = Path(__file__).resolve().parent.parent
-target = root / "build" / "PhoneDots-build-files.zip"
+target = root / "build" / URL.split("/")[-1]
 target.parent.mkdir(exist_ok=True)
 if not target.exists():
     print("Downloading", URL)

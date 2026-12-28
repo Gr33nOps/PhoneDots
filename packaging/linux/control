@@ -7,7 +7,7 @@ Maintainer: Gr33nOps <161771753+Gr33nOps@users.noreply.github.com>
 Homepage: https://github.com/Gr33nOps/PhoneDots
 Installed-Size: @SIZE@
 Depends: libc6 (>= 2.31), libstdc++6, libgcc-s1, libx11-6, libice6, libsm6, libfontconfig1, libpulse0, pulseaudio-utils
-Recommends: libmp3lame0, libvulkan1, mesa-vulkan-drivers, libnotify-bin, libglib2.0-bin
+Recommends: libmp3lame0, libnotify-bin, libglib2.0-bin
 Description: Use Android phones as microphone and speaker
  PhoneDots turns one or several phones into the microphone and the
  speaker of this computer, over Wi-Fi or USB.

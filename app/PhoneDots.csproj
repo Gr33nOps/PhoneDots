@@ -11,7 +11,7 @@
     <ApplicationIcon>phonedots.ico</ApplicationIcon>
     <AssemblyName>PhoneDots</AssemblyName>
     <RootNamespace>PhoneDots</RootNamespace>
-    <Version>1.0.0</Version>
+    <Version>1.1.0</Version>
     <Product>PhoneDots</Product>
     <Company>Gr33nOps</Company>
     <Copyright>Copyright (c) 2026 Gr33nOps</Copyright>
@@ -61,32 +61,24 @@
     <EmbeddedResource Include="speaker.jar" LogicalName="speaker.jar" />
     <AvaloniaResource Include="phonedots.ico" />
     <AvaloniaResource Include="fonts\*.ttf" />
-    <None Include="voices\pitch.onnx" CopyToPublishDirectory="PreserveNewest" ExcludeFromSingleFile="true" />
-    <None Include="voices\content.onnx;voices\voice.onnx" CopyToPublishDirectory="PreserveNewest" ExcludeFromSingleFile="true" Condition="'$(Linux)' != 'true'" />
-    <!-- Made by packaging\linux\voices.py, for graphics cards without half precision -->
-    <None Include="voices\linux\*.onnx" Link="voices\%(Filename)%(Extension)" CopyToPublishDirectory="PreserveNewest" Condition="'$(Linux)' == 'true'" />
+    <!-- Runs the voice models on the processor -->
+    <PackageReference Include="Microsoft.ML.OnnxRuntime" Version="1.24.4" />
+    <None Include="voices\hear.onnx;voices\speak.onnx;voices\sound.onnx;voices\people.bin" CopyToOutputDirectory="PreserveNewest" ExcludeFromSingleFile="true" />
   </ItemGroup>
   <ItemGroup Condition="'$(Linux)' != 'true'">
     <PackageReference Include="NAudio.Wasapi" Version="3.4.0" />
-    <!-- Runs the voice models on the graphics card through DirectX 12 -->
-    <PackageReference Include="Microsoft.ML.OnnxRuntime.DirectML" Version="1.24.4" />
-    <!-- Windows 10 has an older DirectML of its own that this version can't use -->
-    <None Include="$([MSBuild]::EnsureTrailingSlash($(NuGetPackageRoot)))microsoft.ai.directml\1.15.4\bin\x64-win\DirectML.dll" Link="DirectML.dll" CopyToOutputDirectory="PreserveNewest" ExcludeFromSingleFile="true" Visible="false" />
     <!-- WebRTC echo canceller (BSD), from SoundFlow.Extensions.WebRtc.Apm 1.4.2 -->
     <None Include="native\webrtc-apm.dll" Link="webrtc-apm.dll" CopyToOutputDirectory="PreserveNewest" ExcludeFromSingleFile="true" />
     <!-- DeepFilterNet release build, kept beside the exe because of its size (50 MB) -->
     <None Include="native\deep_filter_ladspa.dll" Link="deep_filter_ladspa.dll" CopyToOutputDirectory="PreserveNewest" ExcludeFromSingleFile="true" />
   </ItemGroup>
   <ItemGroup Condition="'$(Linux)' == 'true'">
-    <!-- Runs the voice models on the graphics card through Vulkan -->
-    <PackageReference Include="Microsoft.ML.OnnxRuntime" Version="1.24.4" />
-    <PackageReference Include="Microsoft.ML.OnnxRuntime.EP.WebGpu" Version="0.6.0" />
     <None Include="native\linux\*.so" Link="%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
-  <!-- Developer files that come along with DirectML and Skia -->
+  <!-- Developer files that come along with ONNX Runtime and Skia -->
   <Target Name="DropDebugFiles" AfterTargets="ComputeResolvedFilesToPublishList">
     <ItemGroup>
-      <ResolvedFileToPublish Remove="@(ResolvedFileToPublish)" Condition="'%(Filename)' == 'DirectML.Debug' Or '%(Extension)' == '.pdb' Or '%(Filename)%(Extension)' == 'onnxruntime.lib'" />
+      <ResolvedFileToPublish Remove="@(ResolvedFileToPublish)" Condition="'%(Extension)' == '.pdb' Or '%(Extension)' == '.lib'" />
     </ItemGroup>
   </Target>
 </Project>
