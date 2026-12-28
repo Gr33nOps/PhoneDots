@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=PhoneDots
+Comment=Use a phone as microphone and speaker
+Exec=@PROGRAM@
+Icon=phonedots
+Terminal=false
+Categories=AudioVideo;Audio;
+Keywords=mic;microphone;speaker;phone;android;scrcpy;
+StartupWMClass=PhoneDots

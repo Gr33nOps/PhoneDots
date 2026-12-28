@@ -1,0 +1,14 @@
+bin/
+obj/
+build/
+dist/
+archive/
+phone/out/
+__pycache__/
+.vs/
+.vscode/
+.idea/
+
+# Too large for Git, fetched by packaging/get-files.py
+app/voices/
+app/native/
