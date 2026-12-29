@@ -9,7 +9,7 @@ namespace PhoneDots;
 public enum NoiseRemoval { Off, Light, Strong }
 
 // Saved in the settings file as numbers: add new ones at the end
-public enum VoiceEffect { None, Deep, High, Robot, Radio, Woman, WarmWoman, BrightWoman, Man, DeepMan, CalmMan, Child }
+public enum VoiceEffect { None, Deep, High, Robot, Radio, Woman, WarmWoman, BrightWoman, Man, DeepMan, CalmMan, Child, YoungWoman, YoungMan }
 
 /// <summary>
 /// Everything that happens to the phone's audio before it reaches the cable: noise removal, voice effect,
@@ -298,7 +298,7 @@ public sealed class VoiceProcessor : IDisposable
     }
 
     private void Aim(RealVoice voice, VoiceChoice choice) =>
-        voice.Choose(choice.Person, choice.Size * MathF.Pow(2, _pitchShift / 12f));
+        voice.Choose(choice.Person, _pitchShift);
 
     private void LoadRealVoice()
     {

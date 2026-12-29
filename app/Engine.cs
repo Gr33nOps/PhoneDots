@@ -576,7 +576,8 @@ public sealed partial class Engine
             weak = link;
             if (Settings.BufferMs != 0 || AutoDelays.FirstOrDefault(d => d > DelayFor(link)) is not (> 0 and int longer)) continue;
             Log.Write($"{link.Phone.Name}: {gapMs} ms of audio missing in {HealthSeconds} s, delay raised to {longer} ms");
-            link.AutoDelay = longer;
+            Manager.TuningOf(link.Phone.Id).MicDelay[link.Phone.ConnectionType] = longer; // start with it next time
+            Manager.SaveSettings();
             _ = RunMicAsync(link);
         }
         if (!MicOn)
@@ -693,7 +694,6 @@ public sealed partial class Engine
     /// <summary>Puts changed settings to work and keeps them.</summary>
     public void SettingsChanged()
     {
-        if (Settings.BufferMs != 0) foreach (var link in _mics) link.AutoDelay = 0;
         SaveSoon();
         ApplySettings();
         Update();
@@ -731,7 +731,8 @@ public sealed partial class Engine
     }
 
     private int DelayFor(MicLink link) => Settings.BufferMs > 0 ? Settings.BufferMs
-        : Math.Max(link.AutoDelay, link.Phone.ConnectionType == "Wi-Fi" ? 300 : 50);
+        : Math.Max(Manager.TuningOf(link.Phone.Id).MicDelay.GetValueOrDefault(link.Phone.ConnectionType),
+            link.Phone.ConnectionType switch { "Wi-Fi" => 300, "USB" => 50, _ => 150 });
 
     /// <summary>Everything but the phones, the window and the look goes back to how it came.</summary>
     public void ResetSettings()
@@ -761,7 +762,7 @@ public sealed partial class Engine
         s.AutoReconnect = fresh.AutoReconnect;
         s.MinimizeToTrayOnClose = fresh.MinimizeToTrayOnClose;
         if (s.SoundFrom.Length > 0) _ = PlayFromAsync("");
-        foreach (var link in _mics) link.AutoDelay = 0;
+        foreach (var tuning in s.Tuning.Values) tuning.MicDelay.Clear();
         try { StartupEntry.IsEnabled = false; } catch (Exception ex) { Log.Write(ex.Message); }
         Manager.SaveSettings();
         SettingsChanged();

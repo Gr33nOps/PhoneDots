@@ -1,7 +1,7 @@
 namespace PhoneDots;
 
-/// <summary>A voice you can pick. Real voices name a person of the voice model, and how much smaller to make them.</summary>
-public sealed record VoiceChoice(VoiceEffect Effect, string Name, string Description, string Group, int Person = -1, float Size = 1)
+/// <summary>A voice you can pick. Real voices name a person of the voice model.</summary>
+public sealed record VoiceChoice(VoiceEffect Effect, string Name, string Description, string Group, int Person = -1)
 {
     public bool IsReal => Person >= 0;
 }
@@ -11,9 +11,11 @@ public static class VoiceCatalog
     public static readonly VoiceChoice[] All =
     {
         new(VoiceEffect.None, "My voice", "No change", ""),
-        new(VoiceEffect.Woman, "Woman", "A woman's voice", "Real voices", 0),
-        new(VoiceEffect.Man, "Man", "A man's voice", "Real voices", 1),
-        new(VoiceEffect.Child, "Child", "A child's voice", "Real voices", 2, 1.06f),
+        new(VoiceEffect.YoungWoman, "Young woman", "A young woman's voice", "Real voices", 0),
+        new(VoiceEffect.Woman, "Woman", "An adult woman's voice", "Real voices", 1),
+        new(VoiceEffect.YoungMan, "Young man", "A young man's voice", "Real voices", 2),
+        new(VoiceEffect.Man, "Man", "An adult man's voice", "Real voices", 3),
+        new(VoiceEffect.Child, "Child", "A child's voice", "Real voices", 4),
         new(VoiceEffect.Robot, "Robot", "One flat note", "Effects"),
         new(VoiceEffect.Radio, "Radio", "Walkie-talkie", "Effects"),
         new(VoiceEffect.Deep, "Giant", "Big and slow-sounding", "Effects"),

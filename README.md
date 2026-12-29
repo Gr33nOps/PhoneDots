@@ -17,7 +17,7 @@ PhoneDots turns your Android phone into a microphone and a speaker for your PC. 
 - **Speaker:** your PC's sound plays on the phone, either everything or one program.
 - **Several phones at once,** as mics, as speakers, or both.
 - **Cleaner sound:** noise removal, echo removal, noise gate, boost and push to talk.
-- **Voice changer:** speak as a woman, a man or a child, or use one of four effects.
+- **Voice changer:** speak as a young woman, a woman, a young man, a man or a child, in any language. There are also four effects.
 - **Recording** of the mic or the PC's sound, as MP3.
 - **Your own look:** colours, wallpaper, shapes, fonts, layout and three window sizes.
 
@@ -40,7 +40,7 @@ PhoneDots turns your Android phone into a microphone and a speaker for your PC. 
 The Windows files are not code-signed, so Windows may warn about an unknown publisher. To check a download, compare it with `SHA256SUMS.txt` in the release:
 
 ```powershell
-Get-FileHash .\PhoneDots-1.1.0-windows-x64-setup.exe
+Get-FileHash .\PhoneDots-1.2.0-windows-x64-setup.exe
 ```
 
 Linux steps are in [docs/linux.md](docs/linux.md).
@@ -66,7 +66,7 @@ The mic needs Android 11 or newer.
 
 - Everything stays between your phone and your PC. There is no account.
 - Wireless debugging lets paired computers control the phone. Pair only your own PC, and turn it off when you don't need it.
-- The Woman, Man and Child voices run on the processor and add a little over a quarter of a second of delay. Use them responsibly, and don't pretend to be someone else.
+- The five real voices run on the processor and add about a third of a second of delay. They were tested in English, Urdu and Hindi. Use them responsibly, and don't pretend to be someone else.
 - Bluetooth headphones on the phone add their own delay.
 
 ## Build
@@ -75,4 +75,4 @@ See [docs/building.md](docs/building.md).
 
 ## Licence
 
-PhoneDots is [MIT](LICENSE) licensed. It is built on [scrcpy](https://github.com/Genymobile/scrcpy), [Avalonia](https://github.com/AvaloniaUI/Avalonia), [DeepFilterNet](https://github.com/Rikorose/DeepFilterNet), [MeanVC 2](https://github.com/ASLP-lab/MeanVC2) and other open-source projects, listed in [THIRD-PARTY.md](THIRD-PARTY.md).
+PhoneDots is [MIT](LICENSE) licensed. It is built on [scrcpy](https://github.com/Genymobile/scrcpy), [Avalonia](https://github.com/AvaloniaUI/Avalonia), [DeepFilterNet](https://github.com/Rikorose/DeepFilterNet), [RVC](https://github.com/RVC-Project/Retrieval-based-Voice-Conversion-WebUI) and other open-source projects, listed in [THIRD-PARTY.md](THIRD-PARTY.md).

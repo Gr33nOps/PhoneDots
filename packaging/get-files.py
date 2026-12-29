@@ -5,8 +5,8 @@ import urllib.request
 import zipfile
 from pathlib import Path
 
-URL = "https://github.com/Gr33nOps/PhoneDots/releases/download/v1.1.0/PhoneDots-build-files-1.1.0.zip"
-SHA256 = "61e4cc2c30f9d2b2644bc0e5056813921668e2362f7866b2348d9d678b7b4e93"
+URL = "https://github.com/Gr33nOps/PhoneDots/releases/download/v1.2.0/PhoneDots-build-files-1.2.0.zip"
+SHA256 = "7a68634724be7e2bd67d38336e7d7082921092087449e4dcae33d955a884e396"
 
 root = Path(__file__).resolve().parent.parent
 target = root / "build" / URL.split("/")[-1]

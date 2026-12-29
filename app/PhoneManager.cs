@@ -61,6 +61,7 @@ public class DiscoveredPhone : System.ComponentModel.INotifyPropertyChanged
 public class PhoneTuning
 {
     public int MicLevel { get; set; } = 100;
+    public Dictionary<string, int> MicDelay { get; set; } = new(); // what Auto had to use before, by kind of connection
     public SpeakerPart Part { get; set; }
 }
 
@@ -71,7 +72,7 @@ public enum WindowSize { Full, Card, Bar }
 
 public class AppSettings
 {
-    public const int CurrentVersion = 5;
+    public const int CurrentVersion = 6;
 
     public int Version { get; set; } // 0 in files written before versions existed
     public List<SavedPhone> Phones { get; set; } = new();
@@ -155,7 +156,7 @@ public class PhoneManager
         Settings.RemoveNoise = null;
         if (Settings.ConnectOnStart == true) Settings.StartWith = Sides.Mic;
         Settings.ConnectOnStart = null;
-        if (Settings.Version < 5) Settings.VoicePitch = 0; // was set by ear for voices that are gone
+        if (Settings.Version < 6) Settings.VoicePitch = 0; // was set by ear for voices that are gone
         Settings.VoiceEffect = VoiceCatalog.Current(Settings.VoiceEffect);
         Settings.Version = AppSettings.CurrentVersion;
     }

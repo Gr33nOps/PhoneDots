@@ -8,37 +8,49 @@ using Microsoft.ML.OnnxRuntime;
 namespace PhoneDots;
 
 /// <summary>
-/// Re-speaks what you say in another person's voice, on the processor. MeanVC 2's three networks do the work: one hears
-/// the words, one draws how the chosen person would say them, and one turns that drawing into sound.
+/// Re-speaks what you say in another person's voice, on the processor. Four networks do the work: one hears the words,
+/// in any language, one hears the melody, one works out how the chosen person would say them, and one turns that into sound.
 ///
-/// Sound is converted in 80 ms blocks. The last network makes slightly different waves each time it runs, so every block
-/// is slid by up to 7 ms to where it fits the one before best, and blended into it. That is what keeps the voice smooth.
+/// Sound is converted in 80 ms blocks, but every network remembers what it needs from the blocks before, so what comes
+/// out is one unbroken recording. There are no joins to hide.
 /// </summary>
 public sealed class RealVoice : IDisposable
 {
     // Rows are 10 ms. The numbers belong to the shapes of the exported models.
     private const int Rows = 8, Frame16 = 160, Frame48 = 480, Block = Rows * Frame16;
-    private const int HearRows = 11, Words = 256, Step = 4, Bands = 80;
-    private const int Past = 16, Ahead = 3, Shown = Past + Rows + Ahead; // what the sound network sees
-    private const int Pieces = 14, PieceSize = 640, PiecesBefore = 3;
-    private const int Slide = 120, Blend = 160;
-    private const int Position = 400; // the word model wants a place in time; standing still works as well as moving on
-    private const int Delay = 23; // rows between what is heard and the same moment coming out
-    private const int Warmup = 3; // earlier blocks played to the models when speech starts after silence
-    private const int History = Block * (Warmup + 1) + SpeechPicture.Window;
-    private const int LevelRows = 40;
+    private const int Lead = 80; // samples the word network hears again from the block before
+    private const int Tokens = 4, LookAhead = 4, Again = 28, RoughTokens = 64 + Again - Tokens, WordSize = 768; // words come as four rows of numbers for each block
+    private const int PastTokens = 72; // older than the ones worked out again with every block, now that what followed is known
+    private const int PitchRows = 100, PitchFrom = 92 - 2 * LookAhead; // rows the melody network sees, and where the words' rows start in it
+    private const int Window = 64, Ahead = 4, Drawn = 9, Bands = 192; // what the third network sees and draws
+    private const int Upp = 400, SourceBefore = 2335;
+    private const int Delay = 17 + 2 * LookAhead; // rows between what is heard and the same moment coming out
+    private const int Warmup = 2; // earlier blocks played to the models when speech starts after silence
+    private const int History = PitchRows * Frame16 + Lead + Warmup * Block;
+    private const int LevelRows = 72;
+    private const int OpenBefore = 6, OpenAfter = 32; // rows let through around speech, so soft word endings survive
     private const int SleepAfter = 25; // blocks of silence, two seconds, before the models rest
     private const int SmallestCushion = 3, LargestCushion = 12;
-    private const float TypicalOutput = 0.08f;
+    private const int MelodyMemory = 600; // voiced rows, about ten seconds of talking
+    private const int NewSpeaker = 100; // voiced rows, over a second, that decide whether somebody else is talking
+    private const int PersonSize = 258; // 256 numbers that describe the voice, its usual pitch, and its rows for each block
+    private const float SpeechLevel = 0.05f; // what the networks were trained on
+    private const float TypicalOutput = 0.08f, LoudestOutput = 0.12f;
+    private const float QuietestSpeech = 0.0001f;
+    // A small person's sound is made with nine rows instead of eight and played that much faster, which shortens the throat
+    private static readonly int[] NineRows = { 0, 1, 2, 3, 4, 4, 5, 6, 7 };
 
-    private readonly InferenceSession _hear, _speak, _sound;
+    private static float _usualPitch; // yours, kept when the voice is loaded again
+
+    private readonly InferenceSession _hear, _melody, _speak;
+    private readonly SoundMaker _sound;
     private readonly RunOptions _run = new();
     private readonly Thread _worker;
     private readonly AutoResetEvent _ready = new(false);
     private readonly object _sync = new();
     private volatile bool _stop;
     private volatile int _person;
-    private volatile float _size = 1;
+    private volatile float _shift = 1;
 
     // Written by the audio thread
     private readonly Downsampler _down = new();
@@ -56,24 +68,26 @@ public sealed class RealVoice : IDisposable
     // Owned by the worker
     private readonly float[] _heard = new float[History];
     private readonly float[] _level = new float[LevelRows];
-    private readonly SpeechPicture _picture = new();
-    private readonly float[] _hearIn = new float[HearRows * Bands], _wordsOut = new float[2 * Words], _lastWords = new float[Words];
-    private readonly long[] _position = { Position };
-    private readonly float[] _attention = new float[6 * 4 * 4 * 128], _attentionOut = new float[6 * 4 * 4 * 128];
-    private readonly float[] _tails = new float[6 * 256 * 8], _tailsOut = new float[6 * 256 * 8];
-    private readonly float[] _wordRows = new float[(Step + Rows) * Words];
-    private readonly float[] _speakWords = new float[2 * Step * Words], _noise = new float[2 * Step * Bands], _who = new float[Words];
-    private readonly float[] _memory = new float[2 * 2 * 24 * 64], _memoryOut = new float[2 * 2 * 24 * 64];
-    private readonly float[] _drawn = new float[Step * Bands], _shown = new float[Shown * Bands];
-    private readonly float[] _pieces = new float[Pieces * PieceSize], _wave = new float[(Pieces + 3) * Frame16], _weight = new float[(Pieces + 3) * Frame16];
-    private readonly float[] _tail = new float[Blend], _out16 = new float[Block], _out = new float[Block * 3];
-    private readonly Upsampler _up = new();
+    private readonly float[] _hearIn = new float[Lead + Block], _wordsOut = new float[Tokens * WordSize], _empty = new float[PastTokens + Again];
+    private readonly OrtValue[][] _hearInputs, _hearOutputs; // two sets of memories, written and read in turns
+    private readonly float[] _pitchIn = new float[PitchRows * Frame16], _pitchHz = new float[PitchRows + 1], _pitchSure = new float[PitchRows + 1];
+    private readonly OrtValue[] _pitchInputs, _pitchOutputs;
+    private readonly float[] _words = new float[Window * WordSize], _silence = new float[WordSize], _who = new float[256], _latent = new float[Bands * Drawn];
+    private readonly long[] _steps = new long[Window];
+    private readonly float[] _hz = new float[Window];
+    private readonly OrtValue[] _speakInputs, _speakOutputs;
+    private readonly float[] _source = new float[SourceBefore + Drawn * Upp];
+    private readonly float[] _voiced = new float[MelodyMemory], _sorted = new float[MelodyMemory], _recent = new float[NewSpeaker];
+    private readonly float[] _out = new float[Block * 3];
+    private readonly Resampler _normal = new(6, 5), _small = new(16, 15);
     private readonly float[] _people;
-    private readonly OrtValue[] _hearInputs, _hearOutputs, _speakInputs, _speakOutputs, _soundInputs, _soundOutputs;
     private readonly Random _random = new(1);
+    private int _turn, _blocksHeard, _voicedCount, _speaking = -1;
+    private float _lastHz, _median;
+    private double _phase;
     private float _speechIn, _speechOut = TypicalOutput, _gate;
-    private bool _asleep = true, _waking, _hasTail;
-    private int _silentBlocks;
+    private bool _asleep = true, _waking;
+    private int _silentBlocks, _reported;
 
     /// <summary>Raised on the worker thread if conversion stops working.</summary>
     public event Action<Exception>? Failed;
@@ -97,47 +111,55 @@ public sealed class RealVoice : IDisposable
         };
         options.AddSessionConfigEntry("session.intra_op.allow_spinning", "0"); // rest between blocks instead of waiting busily
         _hear = new InferenceSession(Path.Combine(Folder, "hear.onnx"), options);
+        _melody = new InferenceSession(Path.Combine(Folder, "melody.onnx"), options);
         _speak = new InferenceSession(Path.Combine(Folder, "speak.onnx"), options);
-        _sound = new InferenceSession(Path.Combine(Folder, "sound.onnx"), options);
+        _sound = new SoundMaker(new InferenceSession(Path.Combine(Folder, "sound.onnx"), options), _source, _who);
         var people = File.ReadAllBytes(Path.Combine(Folder, "people.bin"));
         _people = new float[people.Length / 4];
         Buffer.BlockCopy(people, 0, _people, 0, people.Length);
 
-        _hearInputs = new[] { Tensor(_hearIn, 1, HearRows, Bands), Tensor(_position), Tensor(_attention, 6, 4, 4, 128), Tensor(_tails, 6, 1, 256, 8) };
-        _hearOutputs = new[] { Tensor(_wordsOut, 1, 2, Words), Tensor(_attentionOut, 6, 4, 4, 128), Tensor(_tailsOut, 6, 1, 256, 8) };
-        _speakInputs = new[] { Tensor(_speakWords, 1, 2 * Step, Words), Tensor(_noise, 1, 2 * Step, Bands), Tensor(_who, 1, Words), Tensor(_memory, 2, 2, 24, 64) };
-        _speakOutputs = new[] { Tensor(_drawn, 1, Step, Bands), Tensor(_memoryOut, 2, 2, 24, 64) };
-        _soundInputs = new[] { Tensor(_shown, 1, Shown, Bands) };
-        _soundOutputs = new[] { Tensor(_pieces, Pieces, PieceSize) };
+        var rough = new[] { new float[RoughTokens * WordSize], new float[RoughTokens * WordSize] };
+        var past = new[] { new float[24 * 12 * PastTokens * 64], new float[24 * 12 * PastTokens * 64] };
+        OrtValue Rough(int i) => Tensor(rough[i], 1, RoughTokens, WordSize);
+        OrtValue Past(int i) => Tensor(past[i], 24, 12, PastTokens, 64);
+        _hearInputs = new[] { 0, 1 }.Select(i => new[] { Tensor(_hearIn, 1, Lead + Block), Rough(i), Past(i), Tensor(_empty, PastTokens + Again) }).ToArray();
+        _hearOutputs = new[] { 1, 0 }.Select(i => new[] { Tensor(_wordsOut, 1, Tokens, WordSize), Rough(i), Past(i) }).ToArray();
+        _pitchInputs = new[] { Tensor(_pitchIn, 1, PitchRows * Frame16) };
+        _pitchOutputs = new[] { Tensor(_pitchHz, 1, PitchRows + 1), Tensor(_pitchSure, 1, PitchRows + 1) };
+        _speakInputs = new[] { Tensor(_words, 1, Window, WordSize), Tensor(_steps, 1, Window), Tensor(_who, 1, 256) };
+        _speakOutputs = new[] { Tensor(_latent, 1, Bands, Drawn) };
 
-        for (int p = 0; p < Pieces; p++)
-            for (int i = 0; i < PieceSize; i++)
-            {
-                double w = 0.5 - 0.5 * Math.Cos(2 * Math.PI * i / PieceSize);
-                _weight[p * Frame16 + i] += (float)(w * w);
-            }
-
-        // The first runs are slow; do them here, not in the middle of a sentence
+        // The first runs are slow; do them here, not in the middle of a sentence. They also show what silence looks like.
         Reset();
-        for (int i = 0; i < 4; i++) Speak(0);
+        for (int i = 0; i < 12; i++) Speak(0);
+        Array.Copy(_wordsOut, _silence, WordSize);
+        for (_person = _people.Length / PersonSize - 1; ; _person--)
+        {
+            Reset();
+            for (int i = 0; i < 3; i++) Speak(0);
+            _sound.Settle(_person);
+            if (_person == 0) break;
+        }
         var clock = Stopwatch.StartNew();
         const int tries = 8;
         for (int i = 0; i < tries; i++) Speak(0);
         AverageMs = clock.Elapsed.TotalMilliseconds / tries;
+        // Silence is ready at once but speech takes this long, so that much must be waiting when you start to talk
+        _cushion = Math.Clamp((int)Math.Ceiling(AverageMs / 10) + 2, SmallestCushion, LargestCushion);
         Reset();
 
         _worker = new Thread(Work) { IsBackground = true, Name = "RealVoice", Priority = ThreadPriority.AboveNormal };
     }
 
-    /// <summary>Loads the models. A slow processor gets more threads; one thread is steadier where it is enough.</summary>
+    /// <summary>Loads the models. A slow processor gets more threads; fewer leave more for everything else.</summary>
     public static RealVoice Load()
     {
-        var voice = new RealVoice(1);
-        int threads = Math.Min(4, Environment.ProcessorCount / 2);
-        if (voice.AverageMs > 40 && threads > 1)
+        int cores = Math.Max(1, Environment.ProcessorCount / 2);
+        var voice = new RealVoice(Math.Min(2, cores));
+        if (voice.AverageMs > 45 && cores > 2)
         {
             voice.Dispose();
-            voice = new RealVoice(threads);
+            voice = new RealVoice(Math.Min(6, cores));
         }
         if (voice.AverageMs > Rows * 10 * 0.8)
         {
@@ -152,14 +174,14 @@ public sealed class RealVoice : IDisposable
     // A tensor without dimensions holds a single number
     private static OrtValue Tensor<T>(T[] data, params long[] shape) where T : unmanaged => OrtValue.CreateTensorValueFromMemory(data, shape);
 
-    /// <summary>Chooses who speaks. A size above 1 makes that person smaller: a higher voice from a shorter throat.</summary>
-    public void Choose(int person, float size)
+    /// <summary>Chooses who speaks, and how many semitones above or below their usual pitch.</summary>
+    public void Choose(int person, float semitones)
     {
         _person = person;
-        _size = size;
+        _shift = MathF.Pow(2, semitones / 12);
     }
 
-    /// <summary>Takes one 10 ms frame and replaces it with converted sound from about 0.3 s earlier.</summary>
+    /// <summary>Takes one 10 ms frame and replaces it with converted sound from about a third of a second earlier.</summary>
     public void Process(float[] mono)
     {
         _down.Process(mono, _collect.AsSpan(_collected, Frame16));
@@ -244,7 +266,7 @@ public sealed class RealVoice : IDisposable
                     Convert();
                     if (_waking)
                     {
-                        // What was just heard comes out two blocks from now; until then there is time to get going
+                        // What was just heard comes out with the next block; until then there is time to get going
                         Enqueue(_out);
                         Wake();
                         continue;
@@ -273,35 +295,37 @@ public sealed class RealVoice : IDisposable
         TrackSpeechLevel();
 
         // The models say something even when they hear nothing, so silence is never passed to them
-        float open = Math.Max(0.0004f, _speechIn * 0.025f); // -32 dB below your usual level
+        float open = Math.Max(QuietestSpeech, _speechIn * 0.01f); // 40 dB below your usual level
         bool silent = true;
-        for (int r = LevelRows - Delay - 8; r < LevelRows; r++) silent &= _level[r] < open;
+        for (int r = LevelRows - Delay - OpenAfter; r < LevelRows; r++) silent &= _level[r] < open;
         _silentBlocks = silent ? _silentBlocks + 1 : 0;
-        if (_silentBlocks >= SleepAfter) _asleep = true;
+        if (_silentBlocks >= SleepAfter && !_asleep)
+        {
+            _asleep = true;
+            if (Underruns > _reported) Log.Write($"Real voice was late {(_reported = Underruns)} times: {AverageMs:F0} ms usually, {SlowestMs:F0} ms at most, for {Rows * 10} ms of sound");
+        }
         _waking = _asleep && !silent;
         if (_asleep)
         {
             _gate = 0;
-            Array.Clear(_out16);
-            _up.Process(_out16, _out);
+            Array.Clear(_out);
             return;
         }
         Speak(0);
 
-        float gain = _speechIn > 0 ? Math.Clamp(_speechIn / _speechOut, 0.01f, 6f) : 1f;
+        float gain = _speechIn > 0 ? Math.Clamp(Math.Min(_speechIn, LoudestOutput) / _speechOut, 0.01f, 6f) : 1f;
         double energy = 0;
         int count = 0;
         for (int r = 0; r < Rows; r++)
         {
-            // Open 40 ms before speech and close 80 ms after it
             int at = LevelRows - 1 - Delay + r;
             bool speech = false;
-            for (int k = at - 8; k <= at + 4; k++) speech |= _level[k] >= open;
-            for (int i = r * Frame16; i < (r + 1) * Frame16; i++)
+            for (int k = at - OpenAfter; k <= at + OpenBefore; k++) speech |= _level[k] >= open;
+            for (int i = r * Frame48; i < (r + 1) * Frame48; i++)
             {
-                _gate += ((speech ? 1 : 0) - _gate) * 0.012f;
-                if (_level[at] >= open) { energy += _out16[i] * _out16[i]; count++; }
-                _out16[i] *= _gate * gain;
+                _gate += speech ? (1 - _gate) * 0.004f : -_gate * 0.00033f; // opens at once, fades out over a tenth of a second
+                if (_level[at] >= open) { energy += _out[i] * _out[i]; count++; }
+                _out[i] *= _gate * gain;
             }
         }
         if (count > 0)
@@ -309,7 +333,6 @@ public sealed class RealVoice : IDisposable
             float rms = MathF.Sqrt((float)(energy / count));
             if (rms > 0.01f) _speechOut += (rms - _speechOut) * 0.04f;
         }
-        _up.Process(_out16, _out);
     }
 
     /// <summary>Starts the models again with the last moments they slept through.</summary>
@@ -323,120 +346,119 @@ public sealed class RealVoice : IDisposable
     /// <summary>Forgets what was said before, as if this person had been silent until now.</summary>
     private void Reset()
     {
-        Array.Clear(_attention);
-        Array.Clear(_tails);
-        Array.Clear(_memory);
-        Array.Clear(_lastWords);
-        Array.Clear(_wordRows);
-        Array.Fill(_shown, -1f);
-        for (int i = 0; i < _noise.Length; i++) _noise[i] = Gaussian();
-        _hasTail = false;
+        _blocksHeard = 0;
+        for (int r = 0; r < Window; r++) _silence.CopyTo(_words, r * WordSize);
+        Array.Fill(_steps, 1L);
+        Array.Clear(_hz);
+        Array.Clear(_source);
+        _sound.Reset(Math.Max(_speaking, 0));
     }
 
-    /// <summary>Converts one block of what was heard, the newest or one a few blocks back, into _out16.</summary>
+    /// <summary>Converts one block of what was heard, the newest or one a few blocks back, into _out.</summary>
     private void Speak(int blocksBack, bool silently = false)
     {
-        Array.Copy(_people, _person * Words, _who, 0, Words);
-        int end = History - blocksBack * Block;
-        for (int r = 0; r < HearRows; r++)
+        int person = _person;
+        int rows = (int)_people[person * PersonSize + 257];
+        if (person != _speaking)
         {
-            int start = end - SpeechPicture.Window - (HearRows - 1 - r) * SpeechPicture.Hop;
-            if (start < 0) Array.Fill(_hearIn, -15.9f, r * Bands, Bands);
-            else _picture.Read(_heard.AsSpan(start, SpeechPicture.Window), _hearIn.AsSpan(r * Bands, Bands));
+            Array.Copy(_people, person * PersonSize, _who, 0, 256);
+            if (rows != _sound.Rows) { _sound.Rows = rows; _normal.Reset(); _small.Reset(); _gate = 0; }
+            _speaking = person;
         }
-        _hear.Run(_run, HearNames, _hearInputs, HearResults, _hearOutputs);
-        _attentionOut.CopyTo(_attention, 0);
-        _tailsOut.CopyTo(_tails, 0);
 
-        // Words arrive every 40 ms; the rows in between are filled in evenly
-        Array.Copy(_wordRows, Rows * Words, _wordRows, 0, Step * Words);
+        int end = History - blocksBack * Block;
+        float level = _speechIn > 0 ? Math.Clamp(SpeechLevel / _speechIn, 0.2f, 40f) : 1f;
+        System.Numerics.Tensors.TensorPrimitives.Multiply(_heard.AsSpan(end - Block - Lead, Block + Lead), level, _hearIn);
+        int nothing = Math.Max(0, PastTokens + Again - Tokens - Tokens * _blocksHeard++);
+        Array.Clear(_empty);
+        Array.Fill(_empty, -10000f, 0, nothing);
+        _hear.Run(_run, HearNames, _hearInputs[_turn], HearResults, _hearOutputs[_turn]);
+        _turn ^= 1;
+
+        System.Numerics.Tensors.TensorPrimitives.Multiply(_heard.AsSpan(end - Lead - _pitchIn.Length, _pitchIn.Length), level, _pitchIn);
+        _melody.Run(_run, MelodyNames, _pitchInputs, MelodyResults, _pitchOutputs);
+        Span<float> melody = stackalloc float[Rows];
         for (int r = 0; r < Rows; r++)
         {
-            float t = r % 4 / 4f; // each step of the next network starts right on a word, as in its training
-            var from = r < 4 ? _lastWords.AsSpan() : _wordsOut.AsSpan(0, Words);
-            var to = _wordsOut.AsSpan(r < 4 ? 0 : Words, Words);
-            var row = _wordRows.AsSpan((Step + r) * Words, Words);
-            for (int i = 0; i < Words; i++) row[i] = from[i] + (to[i] - from[i]) * t;
+            float hz = _pitchHz[PitchFrom + r];
+            if (_pitchSure[PitchFrom + r] > 0.06f && hz > 55 && hz < 900) Follow(_lastHz = hz);
+            melody[r] = _lastHz > 0 ? _lastHz : 150; // breaths and hisses keep the pitch of the vowel before
         }
-        Array.Copy(_wordsOut, Words, _lastWords, 0, Words);
 
-        for (int half = 0; half < 2; half++)
+        // Your usual pitch becomes this person's usual pitch; the ups and downs stay yours
+        float target = _people[person * PersonSize + 256] * _shift * Rows / rows;
+        float ratio = target / (_median > 0 ? _median : 150);
+        Array.Copy(_words, rows * WordSize, _words, 0, (Window - rows) * WordSize);
+        Array.Copy(_steps, rows, _steps, 0, Window - rows);
+        Array.Copy(_hz, rows, _hz, 0, Window - rows);
+        for (int r = 0; r < rows; r++)
         {
-            Array.Copy(_wordRows, half * Step * Words, _speakWords, 0, _speakWords.Length);
-            Array.Copy(_noise, Step * Bands, _noise, 0, Step * Bands);
-            for (int i = Step * Bands; i < _noise.Length; i++) _noise[i] = Gaussian();
-            _speak.Run(_run, SpeakNames, _speakInputs, SpeakResults, _speakOutputs);
-            _memoryOut.CopyTo(_memory, 0);
-            Array.Copy(_shown, Step * Bands, _shown, 0, _shown.Length - Step * Bands);
-            for (int r = 0; r < Step; r++) Resize(_drawn.AsSpan(r * Bands, Bands), _shown.AsSpan((Shown - Step + r) * Bands, Bands));
+            int from = rows == Rows ? r : NineRows[r], to = Window - rows + r;
+            Array.Copy(_wordsOut, from / 2 * WordSize, _words, to * WordSize, WordSize);
+            _hz[to] = Math.Clamp(melody[from] * ratio, 50f, 1000f);
+            _steps[to] = Step(_hz[to]);
         }
-
         if (silently) return;
-        _sound.Run(_run, SoundNames, _soundInputs, SoundResults, _soundOutputs);
-        Join();
-    }
 
-    private static readonly string[] HearNames = { "sound", "position", "memory", "tail" }, HearResults = { "words", "memory_out", "tail_out" };
-    private static readonly string[] SpeakNames = { "words", "noise", "who", "memory" }, SpeakResults = { "picture", "memory_out" };
-    private static readonly string[] SoundNames = { "picture" }, SoundResults = { "pieces" };
+        _speak.Run(_run, SpeakNames, _speakInputs, SpeakResults, _speakOutputs);
 
-    /// <summary>Moves everything in one row of the drawing up or down in pitch by the chosen size.</summary>
-    private void Resize(Span<float> from, Span<float> to)
-    {
-        float size = _size;
-        if (Math.Abs(size - 1) < 0.001f) { from.CopyTo(to); return; }
-        for (int b = 0; b < Bands; b++)
+        // The vocal cords: one pure tone that never skips, and a little breath
+        Array.Copy(_source, rows * Upp, _source, 0, SourceBefore);
+        for (int r = 0; r < rows; r++)
         {
-            double at = Math.Clamp(Band(BandHz(b) / size), 0, Bands - 1);
-            int i = Math.Min((int)at, Bands - 2);
-            float t = (float)(at - i);
-            to[b] = from[i] * (1 - t) + from[i + 1] * t;
-        }
-    }
-
-    // The drawing's bands: evenly spaced up to 1 kHz, then in even ratios up to 8 kHz
-    private static readonly double Ratio = Math.Log(6.4) / 27, BandStep = (15 + Math.Log(8) / Ratio) / (Bands + 1);
-    private static double BandHz(double band)
-    {
-        double mel = (band + 1) * BandStep;
-        return mel < 15 ? mel * 200 / 3 : 1000 * Math.Exp(Ratio * (mel - 15));
-    }
-    private static double Band(double hz) => (hz < 1000 ? hz * 3 / 200 : 15 + Math.Log(hz / 1000) / Ratio) / BandStep - 1;
-
-    /// <summary>Adds the overlapping pieces up and fits the result to the end of the block before.</summary>
-    private void Join()
-    {
-        Array.Clear(_wave);
-        for (int p = 0; p < Pieces; p++)
-            System.Numerics.Tensors.TensorPrimitives.Add(_wave.AsSpan(p * Frame16, PieceSize), _pieces.AsSpan(p * PieceSize, PieceSize), _wave.AsSpan(p * Frame16, PieceSize));
-        int from = PiecesBefore * Frame16 + PieceSize / 2 - Slide;
-        for (int i = from; i < from + 2 * Slide + Block + Blend; i++) _wave[i] /= _weight[i];
-
-        int slide = Slide;
-        if (_hasTail)
-        {
-            float best = float.MinValue;
-            for (int d = 0; d <= 2 * Slide; d++)
+            double step = _hz[Window - Ahead - rows + r] / 40000.0;
+            var row = _source.AsSpan(SourceBefore + r * Upp, Upp);
+            for (int i = 0; i < Upp; i++)
             {
-                var here = _wave.AsSpan(from + d, Blend);
-                float fit = System.Numerics.Tensors.TensorPrimitives.Dot(here, _tail)
-                            / MathF.Sqrt(System.Numerics.Tensors.TensorPrimitives.SumOfSquares(here) + 1e-5f);
-                if (fit > best) (best, slide) = (fit, d);
+                _phase += step;
+                row[i] = 0.1f * MathF.Sin((float)(2 * Math.PI * _phase)) + 0.003f * Gaussian();
+            }
+            _phase -= Math.Floor(_phase);
+        }
+        var made = _sound.Run(_run, _latent, Drawn);
+        (rows == Rows ? _normal : _small).Process(made, _out);
+    }
+
+    private static readonly string[] HearNames = { "sound", "rough", "past", "empty" }, HearResults = { "words", "rough_out", "past_out" };
+    private static readonly string[] MelodyNames = { "sound" }, MelodyResults = { "hz", "sure" };
+    private static readonly string[] SpeakNames = { "words", "coarse", "who" }, SpeakResults = { "latent" };
+
+    /// <summary>The network reads pitch as one of 255 steps, evenly spaced to the ear.</summary>
+    private static long Step(float hz)
+    {
+        double low = Mel(50), high = Mel(1100);
+        return (long)Math.Round(Math.Clamp((Mel(hz) - low) * 254 / (high - low) + 1, 1, 255));
+        static double Mel(double f) => 1127 * Math.Log(1 + f / 700);
+    }
+
+    /// <summary>Keeps track of the pitch you usually speak at.</summary>
+    private void Follow(float hz)
+    {
+        _voiced[_voicedCount++ % MelodyMemory] = hz;
+        if (_voicedCount % 8 != 0 && _voicedCount > 8) return;
+        if (_voicedCount >= NewSpeaker && _median > 0)
+        {
+            for (int i = 0; i < NewSpeaker; i++) _sorted[i] = _voiced[(_voicedCount - NewSpeaker + i) % MelodyMemory];
+            Array.Copy(_sorted, _recent, NewSpeaker);
+            Array.Sort(_sorted, 0, NewSpeaker);
+            float recent = _sorted[NewSpeaker / 2];
+            if (MathF.Abs(MathF.Log2(recent / _median)) > 5 / 12f)
+            {
+                // Somebody else is talking: forget the pitch learnt so far
+                Array.Copy(_recent, _voiced, NewSpeaker);
+                _voicedCount = NewSpeaker;
+                _usualPitch = 0;
+                _median = recent;
             }
         }
-        var wave = _wave.AsSpan(from + slide);
-        for (int i = 0; i < Block; i++)
-        {
-            float y = wave[i];
-            if (_hasTail && i < Blend)
-            {
-                float s = MathF.Sin(MathF.PI / 2 * (i + 0.5f) / Blend);
-                y = y * s * s + _tail[i] * (1 - s * s);
-            }
-            _out16[i] = y;
-        }
-        wave.Slice(Block, Blend).CopyTo(_tail);
-        _hasTail = true;
+        int count = Math.Min(_voicedCount, MelodyMemory);
+        Array.Copy(_voiced, _sorted, count);
+        Array.Sort(_sorted, 0, count);
+        float now = _sorted[count / 2];
+        if (_usualPitch > 0 && count < MelodyMemory) // lean on what is known from before until enough was heard
+            now = MathF.Exp((MathF.Log(now) * count + MathF.Log(_usualPitch) * (MelodyMemory - count)) / MelodyMemory);
+        _median = _median > 0 ? _median + (now - _median) * (count < 100 ? 0.3f : 0.05f) : now;
+        if (count >= MelodyMemory / 2) _usualPitch = _median;
     }
 
     /// <summary>Follows how loud you speak over a second or so. The converted voice is brought to the same level.</summary>
@@ -444,7 +466,7 @@ public sealed class RealVoice : IDisposable
     {
         float loudest = 0;
         for (int r = LevelRows - Rows; r < LevelRows; r++) loudest = Math.Max(loudest, _level[r]);
-        if (loudest < 0.0006f) return;
+        if (loudest < QuietestSpeech * 1.5f) return;
         if (_speechIn == 0) _speechIn = loudest * 0.7f;
         else if (loudest > _speechIn * 0.25f) _speechIn += (loudest * 0.7f - _speechIn) * (loudest * 0.7f > _speechIn ? 0.10f : 0.03f);
         else _speechIn *= 0.998f; // someone speaking much more quietly is let in after a while
@@ -465,8 +487,9 @@ public sealed class RealVoice : IDisposable
         _stop = true;
         _ready.Set();
         if (_worker.IsAlive) _worker.Join();
-        foreach (var value in _hearInputs.Concat(_hearOutputs).Concat(_speakInputs).Concat(_speakOutputs).Concat(_soundInputs).Concat(_soundOutputs)) value.Dispose();
+        foreach (var value in _hearInputs.Concat(_hearOutputs).Append(_pitchInputs).Append(_pitchOutputs).Append(_speakInputs).Append(_speakOutputs).SelectMany(v => v)) value.Dispose();
         _hear.Dispose();
+        _melody.Dispose();
         _speak.Dispose();
         _sound.Dispose();
         _run.Dispose();
@@ -503,33 +526,112 @@ public sealed class RealVoice : IDisposable
         }
     }
 
-    /// <summary>16 kHz to 48 kHz.</summary>
-    private sealed class Upsampler
+    /// <summary>Raises the sample rate by a simple fraction.</summary>
+    private sealed class Resampler
     {
-        private const int Taps = 48; // for each of the three samples made from one
-        private static readonly float[][] Filters = MakeFilters();
-        private readonly float[] _history = new float[Taps - 1 + Block];
+        private const int Taps = 48; // for each sample made
+        private readonly int _up, _down;
+        private readonly float[][] _filters;
+        private readonly float[] _history = new float[Taps - 1 + Drawn * Upp];
 
-        private static float[][] MakeFilters()
+        public Resampler(int up, int down)
         {
-            var all = LowPass(Taps * 3 - 1);
-            var filters = new float[3][];
-            for (int phase = 0; phase < 3; phase++)
+            (_up, _down) = (up, down);
+            _filters = new float[up][];
+            for (int phase = 0; phase < up; phase++)
             {
-                filters[phase] = new float[Taps];
+                var filter = new double[Taps];
                 for (int i = 0; i < Taps; i++)
-                    if (phase + 3 * i < all.Length) filters[phase][Taps - 1 - i] = all[phase + 3 * i] * 3;
+                {
+                    double x = i - (Taps / 2 - 1) - phase / (double)up, edge = Math.Cos(Math.PI * x / Taps);
+                    double sinc = x == 0 ? 0.95 : Math.Sin(Math.PI * 0.95 * x) / (Math.PI * x);
+                    filter[i] = sinc * edge * edge;
+                }
+                double sum = filter.Sum();
+                _filters[phase] = filter.Select(v => (float)(v / sum)).ToArray();
             }
-            return filters;
         }
+
+        public void Reset() => Array.Clear(_history);
 
         public void Process(float[] input, float[] output)
         {
             input.CopyTo(_history, Taps - 1);
-            for (int i = 0; i < Block; i++)
-                for (int phase = 0; phase < 3; phase++)
-                    output[i * 3 + phase] = System.Numerics.Tensors.TensorPrimitives.Dot(_history.AsSpan(i, Taps), Filters[phase]);
-            Array.Copy(_history, Block, _history, 0, Taps - 1);
+            for (int i = 0; i < output.Length; i++)
+            {
+                int at = i * _down;
+                output[i] = System.Numerics.Tensors.TensorPrimitives.Dot(_history.AsSpan(at / _up, Taps), _filters[at % _up]);
+            }
+            Array.Copy(_history, input.Length, _history, 0, Taps - 1);
+        }
+    }
+
+    /// <summary>The last network. It keeps the end of every layer from one block to the next instead of making it twice.</summary>
+    private sealed class SoundMaker : IDisposable
+    {
+        private readonly InferenceSession _session;
+        private readonly float[][][] _memory = new float[2][][];
+        private readonly string[] _inputs, _outputs;
+        private readonly float[][] _latents, _sounds;
+        private readonly OrtValue[][] _in, _results; // for eight and nine rows, each with the memories in both orders
+        private readonly Dictionary<int, float[][]> _settled = new();
+        private int _turn;
+
+        public int Rows { get; set; } = RealVoice.Rows;
+
+        public SoundMaker(InferenceSession session, float[] source, float[] who)
+        {
+            _session = session;
+            var memories = session.InputNames.Skip(3).ToArray();
+            _inputs = new[] { "latent", "source", "who" }.Concat(memories).ToArray();
+            _outputs = new[] { "sound" }.Concat(memories.Select(m => m + "_out")).ToArray();
+            var shapes = memories.Select(m => session.InputMetadata[m].Dimensions.Select(d => (long)d).ToArray()).ToArray();
+            for (int t = 0; t < 2; t++) _memory[t] = shapes.Select(s => new float[s.Aggregate(1L, (a, b) => a * b)]).ToArray();
+            _latents = new[] { new float[Bands * RealVoice.Rows], new float[Bands * Drawn] };
+            _sounds = new[] { new float[RealVoice.Rows * Upp], new float[Drawn * Upp] };
+            _in = new OrtValue[4][];
+            _results = new OrtValue[4][];
+            for (int k = 0; k < 4; k++)
+            {
+                int size = k / 2, turn = k % 2, rows = RealVoice.Rows + size;
+                OrtValue[] Memories(int t) => shapes.Select((s, i) => Tensor(_memory[t][i], s)).ToArray();
+                _in[k] = new[]
+                {
+                    Tensor(_latents[size], 1, Bands, rows),
+                    OrtValue.CreateTensorValueFromMemory(OrtMemoryInfo.DefaultInstance, source.AsMemory(0, SourceBefore + rows * Upp), new long[] { 1, SourceBefore + rows * Upp }),
+                    Tensor(who, 1, 256)
+                }.Concat(Memories(turn)).ToArray();
+                _results[k] = new[] { Tensor(_sounds[size], 1, rows * Upp) }.Concat(Memories(1 - turn)).ToArray();
+            }
+        }
+
+        /// <summary>Remembers how the memories look after a silence, so speech can start from there without a burst.</summary>
+        public void Settle(int person) => _settled[person] = _memory[_turn].Select(m => (float[])m.Clone()).ToArray();
+
+        public void Reset(int person)
+        {
+            _settled.TryGetValue(person, out var settled);
+            for (int i = 0; i < _memory[_turn].Length; i++)
+            {
+                if (settled == null) Array.Clear(_memory[_turn][i]);
+                else settled[i].CopyTo(_memory[_turn][i], 0);
+            }
+        }
+
+        /// <summary>Turns the last rows of the drawing into sound.</summary>
+        public float[] Run(RunOptions options, float[] drawn, int width)
+        {
+            int size = Rows - RealVoice.Rows;
+            for (int b = 0; b < Bands; b++) Array.Copy(drawn, (b + 1) * width - Rows, _latents[size], b * Rows, Rows);
+            _session.Run(options, _inputs, _in[size * 2 + _turn], _outputs, _results[size * 2 + _turn]);
+            _turn ^= 1;
+            return _sounds[size];
+        }
+
+        public void Dispose()
+        {
+            foreach (var value in _in.Concat(_results).SelectMany(v => v)) value.Dispose();
+            _session.Dispose();
         }
     }
 }

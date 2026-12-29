@@ -11,7 +11,6 @@ public sealed class MicLink(DiscoveredPhone phone)
     public Process? Stream;
     public MicSource? Source;
     public string Options = ""; // what the running stream was started with
-    public int AutoDelay;       // raised by Auto when the connection is weak; 0 = not raised
     public int GapMs;           // audio missing since the last check, counted by scrcpy
     public int Checks;
     public string Problem = "";

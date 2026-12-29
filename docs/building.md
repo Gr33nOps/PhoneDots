@@ -2,7 +2,7 @@
 
 You need the .NET 9 SDK or newer and Python 3.
 
-The voice models and two native libraries are too large for Git. Fetch them first (about 170 MB):
+The voice models and two native libraries are too large for Git. Fetch them first (about 210 MB):
 
     python packaging/get-files.py
 
