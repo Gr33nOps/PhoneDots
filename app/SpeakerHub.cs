@@ -6,7 +6,7 @@ namespace PhoneDots;
 /// Hears the PC's sound once and hands it to every connected phone in pieces of 20 ms, each marked with the
 /// moment the PC heard it. It also decides how far behind the PC the phones play, so that they all do so together.
 /// </summary>
-public sealed class SpeakerHub : IDisposable
+public sealed class SpeakerHub : IDisposable, IPieces
 {
     private const int PieceFrames = 960;
     private const int ShorterAfterMs = 20_000; // calm needed before the common delay goes down
@@ -71,7 +71,7 @@ public sealed class SpeakerHub : IDisposable
         });
     }
 
-    internal void Add(PhoneSpeaker phone)
+    void IPieces.Add(PhoneSpeaker phone)
     {
         lock (_sync)
         {

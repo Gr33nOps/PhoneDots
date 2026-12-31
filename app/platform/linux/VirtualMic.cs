@@ -69,6 +69,9 @@ internal sealed class VirtualMic : IDisposable
     private static string _before = "";
     private readonly Pulse.Line _line;
 
+    /// <summary>False where the sound server can't be reached.</summary>
+    public static bool Exists => Pulse.Installed && IsThere;
+
     public static void Start()
     {
         if (!Pulse.Installed) return;
@@ -126,7 +129,7 @@ internal sealed class VirtualMic : IDisposable
     }
 
     /// <summary>Makes it the default microphone. Returns what went wrong, or null.</summary>
-    public static Task<string?> PrepareAsync() => Task.Run(() =>
+    public static Task<string?> PrepareAsync(bool makeDefault = true) => Task.Run(() =>
     {
         if (!Pulse.Installed) return "Install pulseaudio-utils first";
         if (!IsThere) Start(); // the sound server was restarted
@@ -135,7 +138,7 @@ internal sealed class VirtualMic : IDisposable
         Pulse.Ask("set-sink-mute", Pulse.Cable, "0");
         Pulse.Ask("set-source-volume", Pulse.Mic, "100%");
         Pulse.Ask("set-source-mute", Pulse.Mic, "0");
-        Pulse.Ask("set-default-source", Pulse.Mic);
+        if (makeDefault) Pulse.Ask("set-default-source", Pulse.Mic);
         return (string?)null;
     });
 

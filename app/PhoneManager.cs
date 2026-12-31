@@ -19,7 +19,6 @@ public class SavedPhone
     public string Name { get; set; } = "Android Phone";
     public string Serial { get; set; } = "";
     public string Address { get; set; } = ""; // e.g. 192.168.1.20:5555
-    public bool PreferUsb { get; set; }
 }
 
 public enum LinkState { Off, Connecting, On }
@@ -42,13 +41,17 @@ public class DiscoveredPhone : System.ComponentModel.INotifyPropertyChanged
         PropertyChanged?.Invoke(this, new(name));
     }
 
-    private LinkState _mic, _speaker;
+    private LinkState _mic, _speaker, _call;
+    private bool _callOnPc;
     private string _detail = "";
     private int _micLevel = 100, _speakerVolume;
     private SpeakerPart _part;
     public bool HasProblem { get; set; }
     public LinkState Mic { get => _mic; set => Set(ref _mic, value); }
     public LinkState Speaker { get => _speaker; set => Set(ref _speaker, value); }
+    public LinkState Call { get => _call; set => Set(ref _call, value); }
+    public bool CallOnPc { get => _callOnPc; set => Set(ref _callOnPc, value); }
+    public bool IsPc => Id == "pc";
     public string Detail { get => _detail; set => Set(ref _detail, value); }
     public int MicLevel { get => _micLevel; set => Set(ref _micLevel, value); }
     public int SpeakerVolume { get => _speakerVolume; set => Set(ref _speakerVolume, value); }
@@ -63,6 +66,7 @@ public class PhoneTuning
     public int MicLevel { get; set; } = 100;
     public Dictionary<string, int> MicDelay { get; set; } = new(); // what Auto had to use before, by kind of connection
     public SpeakerPart Part { get; set; }
+    public bool CallOnPc { get; set; } // its calls are heard on the PC
 }
 
 public enum WindowSize { Full, Card, Bar }
@@ -72,7 +76,7 @@ public enum WindowSize { Full, Card, Bar }
 
 public class AppSettings
 {
-    public const int CurrentVersion = 6;
+    public const int CurrentVersion = 8;
 
     public int Version { get; set; } // 0 in files written before versions existed
     public List<SavedPhone> Phones { get; set; } = new();
@@ -88,8 +92,11 @@ public class AppSettings
     public NoiseRemoval NoiseRemoval { get; set; }
     public VoiceEffect VoiceEffect { get; set; }
 
-    /// <summary>Semitones that the chosen real voice is moved by.</summary>
+    /// <summary>Semitones that the chosen voice is moved by.</summary>
     public int VoicePitch { get; set; }
+    public float UsualPitch { get; set; } // in Hz, learnt while a voice is on, 0 while unknown
+    public bool KeepOriginal { get; set; } // recordings also save the mic before the voice is changed
+    public string PcMic { get; set; } = ""; // which of the PC's own mics, or empty for the usual one
     public int Volume { get; set; } = 100;
     public int PushToTalkKey { get; set; } // Windows virtual-key code, 0=Off
     public bool MuteSound { get; set; } = true;
@@ -114,9 +121,7 @@ public class AppSettings
     public bool MinimizeToTrayOnClose { get; set; } = true;
     public WindowSize WindowSize { get; set; }
     public bool CompactOnTop { get; set; } = true;
-    public double? WindowLeft { get; set; }
-    public double? WindowTop { get; set; }
-    public int? WindowX { get; set; } // screen pixels; the two above are from before version 2 of the app
+    public int? WindowX { get; set; } // screen pixels
     public int? WindowY { get; set; }
     public Look Look { get; set; } = new();
 }
@@ -156,7 +161,7 @@ public class PhoneManager
         Settings.RemoveNoise = null;
         if (Settings.ConnectOnStart == true) Settings.StartWith = Sides.Mic;
         Settings.ConnectOnStart = null;
-        if (Settings.Version < 6) Settings.VoicePitch = 0; // was set by ear for voices that are gone
+        if (Settings.Version < 8) Settings.VoicePitch = 0; // was set by ear for voices that are gone
         Settings.VoiceEffect = VoiceCatalog.Current(Settings.VoiceEffect);
         Settings.Version = AppSettings.CurrentVersion;
     }

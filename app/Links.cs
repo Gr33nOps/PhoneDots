@@ -9,6 +9,7 @@ public sealed class MicLink(DiscoveredPhone phone)
     public LinkState State = LinkState.Connecting;
     public int Attempt; // changes whenever a connection attempt starts or is cancelled
     public Process? Stream;
+    public PcMic? PcMic; // instead of a stream, when it is the PC's own
     public MicSource? Source;
     public string Options = ""; // what the running stream was started with
     public int GapMs;           // audio missing since the last check, counted by scrcpy

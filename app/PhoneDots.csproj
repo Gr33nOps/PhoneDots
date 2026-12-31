@@ -11,7 +11,7 @@
     <ApplicationIcon>phonedots.ico</ApplicationIcon>
     <AssemblyName>PhoneDots</AssemblyName>
     <RootNamespace>PhoneDots</RootNamespace>
-    <Version>1.2.0</Version>
+    <Version>1.5.0</Version>
     <Product>PhoneDots</Product>
     <Company>Gr33nOps</Company>
     <Copyright>Copyright (c) 2026 Gr33nOps</Copyright>
@@ -61,9 +61,6 @@
     <EmbeddedResource Include="speaker.jar" LogicalName="speaker.jar" />
     <AvaloniaResource Include="phonedots.ico" />
     <AvaloniaResource Include="fonts\*.ttf" />
-    <!-- Runs the voice models on the processor -->
-    <PackageReference Include="Microsoft.ML.OnnxRuntime" Version="1.24.4" />
-    <None Include="voices\hear.onnx;voices\melody.onnx;voices\speak.onnx;voices\sound.onnx;voices\people.bin" CopyToOutputDirectory="PreserveNewest" ExcludeFromSingleFile="true" />
   </ItemGroup>
   <ItemGroup Condition="'$(Linux)' != 'true'">
     <PackageReference Include="NAudio.Wasapi" Version="3.4.0" />
@@ -75,7 +72,7 @@
   <ItemGroup Condition="'$(Linux)' == 'true'">
     <None Include="native\linux\*.so" Link="%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
-  <!-- Developer files that come along with ONNX Runtime and Skia -->
+  <!-- Developer files that come along with Skia -->
   <Target Name="DropDebugFiles" AfterTargets="ComputeResolvedFilesToPublishList">
     <ItemGroup>
       <ResolvedFileToPublish Remove="@(ResolvedFileToPublish)" Condition="'%(Extension)' == '.pdb' Or '%(Extension)' == '.lib'" />

@@ -44,9 +44,8 @@ public sealed class VoiceProcessor : IDisposable
     private double _pitchSemitones;
     private readonly RobotEffect _robot = new();
     private readonly RadioEffect _radio = new();
-    private RealVoice? _realVoice;
-    private bool _loadingRealVoice;
-    private int _realVoiceLoads;
+    private readonly LightVoice _person = new();
+    private bool _wasPerson;
     private float _gateGain = 1f, _autoGain = 1f, _noiseFloor = 0.001f, _outputGain;
     private int _hold;
 
@@ -66,6 +65,9 @@ public sealed class VoiceProcessor : IDisposable
     /// <summary>Receives every finished mono frame, exactly as listeners hear it. Must return quickly.</summary>
     public Action<float[]>? OutputTap { get; set; }
 
+    /// <summary>The phones' sound before anything is done to it.</summary>
+    public Action<float[]>? InputTap { get; set; }
+
     public NoiseRemoval NoiseRemoval
     {
         get => _noiseRemoval;
@@ -76,29 +78,13 @@ public sealed class VoiceProcessor : IDisposable
         }
     }
 
-    public VoiceEffect Effect
-    {
-        get => _effect;
-        set
-        {
-            _effect = value;
-            UseRealVoice();
-        }
-    }
+    public VoiceEffect Effect { get => _effect; set => _effect = value; }
 
-    /// <summary>Raises or lowers the chosen real voice, in semitones.</summary>
-    public int PitchShift { get => _pitchShift; set { _pitchShift = value; UseRealVoice(); } }
+    /// <summary>Raises or lowers the chosen voice, in semitones.</summary>
+    public int PitchShift { get => _pitchShift; set => _pitchShift = value; }
 
-    /// <summary>Raised on a worker thread when real voices can't be used on this PC.</summary>
-    public event Action<string>? RealVoiceFailed;
-
-    /// <summary>Raised on a worker thread when real voices have finished loading.</summary>
-    public event Action? RealVoiceReady;
-
-    public bool LoadingRealVoice => _loadingRealVoice;
-
-    /// <summary>For diagnostics: how the converter is keeping up.</summary>
-    public string RealVoiceStats => _realVoice is { } v ? $"{v.AverageMs:F0} ms average, {v.SlowestMs:F0} ms slowest per 80 ms, {v.Underruns} gaps" : "off";
+    /// <summary>The speaker's usual pitch in Hz, learnt while a voice is on.</summary>
+    public float UsualPitch { get => _person.Usual; set => _person.Usual = value; }
 
     /// <summary>0 = off, 1 = low, 2 = medium, 3 = high.</summary>
     public int GateLevel { get => _gateLevel; set => _gateLevel = value; }
@@ -122,14 +108,16 @@ public sealed class VoiceProcessor : IDisposable
         {
             if (_disposed) { stereo.Clear(); return; }
             mixed.CopyTo(_mono);
-            bool real = VoiceCatalog.Get(_effect).IsReal;
-            ApplyNoiseRemoval(real);
-            if (real)
+            InputTap?.Invoke(_mono);
+            var voice = VoiceCatalog.Get(_effect);
+            ApplyNoiseRemoval(voice.IsPerson);
+            if (voice.IsPerson)
             {
-                // Until the voice is ready, silence: your own voice must not slip out
-                if (_realVoice != null) _realVoice.Process(_mono);
-                else Array.Clear(_mono);
+                if (!_wasPerson) _person.Clear();
+                _person.Target = voice.Pitch * MathF.Pow(2, _pitchShift / 12f);
+                _person.Process(_mono);
             }
+            _wasPerson = voice.IsPerson;
 
             float level = 0f, energy = 0f;
             foreach (float x in _mono)
@@ -138,7 +126,7 @@ public sealed class VoiceProcessor : IDisposable
                 energy += x * x;
             }
             float gateFrom = _gateGain, gateTo = _gateGain = NextGateGain(level);
-            float boostFrom = _autoGain, boostTo = NextBoost(MathF.Sqrt(energy / FrameSize));
+            float boostFrom = _autoGain, boostTo = NextBoost(MathF.Sqrt(energy / FrameSize), voice.IsPerson);
             float outFrom = _outputGain, outTo = _outputGain = _muted ? 0f : _volume;
 
             ApplyEffect();
@@ -158,11 +146,11 @@ public sealed class VoiceProcessor : IDisposable
         }
     }
 
-    private void ApplyNoiseRemoval(bool forRealVoice)
+    private void ApplyNoiseRemoval(bool person)
     {
         var mode = _noiseRemoval;
-        // A real voice would try to pronounce background noise, so it always gets at least the light removal
-        if (mode == NoiseRemoval.Off && !forRealVoice) return;
+        // Hiss and hum would be changed along with the voice, so a voice always gets at least the light removal
+        if (mode == NoiseRemoval.Off && !person) return;
 
         if (mode == NoiseRemoval.Strong && _deepFilter != null)
         {
@@ -232,7 +220,7 @@ public sealed class VoiceProcessor : IDisposable
                 _slowFrames = 0;
                 if (_disposed || error != null) filter?.Dispose();
                 else _deepFilter = filter;
-                if (error != null) _noiseRemoval = NoiseRemoval.Light;
+                if (error != null && _noiseRemoval == NoiseRemoval.Strong) _noiseRemoval = NoiseRemoval.Light;
             }
             if (error != null) StrongRemovalFailed?.Invoke($"Strong noise removal unavailable, using light ({error})");
         });
@@ -269,88 +257,10 @@ public sealed class VoiceProcessor : IDisposable
         else Array.Clear(_mono);
     }
 
-    /// <summary>
-    /// Points the converter at the chosen voice, loading it in the background the first time.
-    /// It is unloaded again when no real voice is chosen, which frees its memory.
-    /// </summary>
-    private void UseRealVoice()
-    {
-        RealVoice? unload = null;
-        lock (_sync)
-        {
-            var choice = VoiceCatalog.Get(_effect);
-            if (_disposed) return;
-            if (!choice.IsReal)
-            {
-                (unload, _realVoice) = (_realVoice, null);
-            }
-            else if (_realVoice != null)
-            {
-                Aim(_realVoice, choice);
-            }
-            else if (!_loadingRealVoice)
-            {
-                _loadingRealVoice = true;
-                Task.Run(LoadRealVoice);
-            }
-        }
-        if (unload != null) Task.Run(unload.Dispose);
-    }
-
-    private void Aim(RealVoice voice, VoiceChoice choice) =>
-        voice.Choose(choice.Person, _pitchShift);
-
-    private void LoadRealVoice()
-    {
-        RealVoice? voice = null, unwanted = null;
-        Exception? error = null;
-        try
-        {
-            voice = RealVoice.Load();
-            voice.Failed += ex => Task.Run(() => DropRealVoice(ex));
-        }
-        catch (Exception ex)
-        {
-            error = ex;
-        }
-        lock (_sync)
-        {
-            _loadingRealVoice = false;
-            var choice = VoiceCatalog.Get(_effect);
-            if (_disposed || !choice.IsReal) unwanted = voice; // changed while loading
-            else if (voice != null)
-            {
-                Aim(voice, choice);
-                _realVoice = voice;
-            }
-        }
-        unwanted?.Dispose();
-        if (error != null) DropRealVoice(error);
-        else if (unwanted == null) RealVoiceReady?.Invoke();
-    }
-
-    /// <summary>If it breaks, a new start is tried a few times, then the voice is turned off.</summary>
-    private void DropRealVoice(Exception ex)
-    {
-        RealVoice? broken;
-        lock (_sync)
-        {
-            (broken, _realVoice) = (_realVoice, null);
-        }
-        broken?.Dispose();
-        Log.Write($"Real voice stopped: {ex.Message}");
-        if (broken != null && ++_realVoiceLoads <= 3)
-        {
-            UseRealVoice();
-            return;
-        }
-        // Mute rather than switch to the real you in the middle of a call
-        RealVoiceFailed?.Invoke(ex is NotSupportedException ? ex.Message : "Real voices couldn't start on this PC");
-    }
-
-    private float NextBoost(float rms)
+    private float NextBoost(float rms, bool person)
     {
         int db = _boostDb;
+        if (db == 0 && person) db = AutoBoost; // the clean mic mode that voices use is quiet
         if (db != AutoBoost) return _autoGain = MathF.Pow(10f, db / 20f);
 
         // Follow the room's noise floor quickly down and slowly up, and only learn from sound well above it
@@ -396,8 +306,6 @@ public sealed class VoiceProcessor : IDisposable
             _disposed = true;
             _deepFilter?.Dispose();
             _deepFilter = null;
-            _realVoice?.Dispose();
-            _realVoice = null;
             if (_rnnoise != IntPtr.Zero) rnnoise_destroy(_rnnoise);
             _rnnoise = IntPtr.Zero;
         }

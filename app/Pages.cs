@@ -40,7 +40,7 @@ public sealed class PhonesPage : Page
     public override void Refresh()
     {
         base.Refresh();
-        string now = string.Join("|", _engine.Phones.Select(p => $"{p.Id} {p.Target} {p.Name} {p.Mic} {p.Speaker} {p.IsOnline}")) + _forgetting + (_engine.Phones.Count == 0 && _engine.Searching);
+        string now = string.Join("|", _engine.Phones.Select(p => $"{p.Id} {p.Target} {p.Name} {p.Mic} {p.Speaker} {p.Call} {p.IsOnline}")) + _engine.Pc.Mic + _forgetting + (_engine.Phones.Count == 0 && _engine.Searching);
         _filling = true;
         if (now != _shown)
         {
@@ -49,6 +49,7 @@ public sealed class PhonesPage : Page
             _list.Children.Clear();
             foreach (var phone in _engine.Phones) _list.Children.Add(Entry(phone));
             if (_engine.Phones.Count == 0) _list.Children.Add(Ui.Label(_engine.Searching ? "Searching" : "No phones yet", "TextBody", "Dim"));
+            _list.Children.Add(Entry(_engine.Pc));
         }
         foreach (var row in _rows) row();
         _filling = false;
@@ -62,6 +63,7 @@ public sealed class PhonesPage : Page
         _rows.Add(() =>
         {
             detail.Text = phone.Detail;
+            detail.IsVisible = phone.Detail.Length > 0;
             detail.Use(TextBlock.ForegroundProperty, phone.HasProblem ? "Alert" : "Dim");
         });
         bool forgetting = _forgetting == phone.Id;
@@ -78,13 +80,18 @@ public sealed class PhonesPage : Page
         }
         var use = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6, Margin = new Thickness(8, 0, 0, 0), Children =
         {
-            forget,
-            Use("Mic" + phone.Id, Icons.Mic, "Use as mic", phone.Mic, phone, () => _engine.SwitchMicAsync(phone)),
-            Use("Speaker" + phone.Id, Icons.Speaker, "Use as speaker", phone.Speaker, phone, () => _engine.SwitchSpeakerAsync(phone))
+            Use("Mic" + phone.Id, Icons.Mic, "Use as mic", phone.Mic, phone, () => _engine.SwitchMicAsync(phone))
         } };
+        if (!phone.IsPc)
+        {
+            use.Children.Insert(0, forget);
+            use.Children.Add(Use("Speaker" + phone.Id, Icons.Speaker, "Use as speaker", phone.Speaker, phone, () => _engine.SwitchSpeakerAsync(phone)));
+            use.Children.Add(Use("Call" + phone.Id, Icons.Call, "Use for calls", phone.Call, phone, () => _engine.SwitchCallAsync(phone)));
+        }
+        else use.Margin = new Thickness(8, 0, 88, 0); // in line with the mics of the phones above
         Grid.SetColumn(use, 1);
         var words = new StackPanel { Spacing = 2, VerticalAlignment = VerticalAlignment.Center, Children = { name, detail } };
-        var entry = new StackPanel { Children = { new Grid { ColumnDefinitions = new("*,Auto"), Children = { words, use } } } };
+        var entry = new StackPanel { Spacing = 6, Children = { new Grid { ColumnDefinitions = new("*,Auto"), Children = { words, use } } } };
 
         if (phone.Mic == LinkState.On) entry.Children.Add(Level("MicLevel" + phone.Id, "Mic level", () => phone.MicLevel, v => _engine.SetMicLevel(phone, v)));
         if (phone.Speaker == LinkState.On)
@@ -94,6 +101,13 @@ public sealed class PhonesPage : Page
             parts.Width = 190;
             _rows.Add(show);
             entry.Children.Add(Row("Plays", parts));
+        }
+        if (phone.Call == LinkState.On)
+        {
+            var places = Segments("CallSound" + phone.Id, new[] { "Phone", "PC" }, () => phone.CallOnPc ? 1 : 0, i => { if (!_filling) _engine.SetCallOnPc(phone, i == 1); }, out var show);
+            places.Width = 190;
+            _rows.Add(show);
+            entry.Children.Add(Row("Call sound", places));
         }
         return entry;
     }
@@ -333,21 +347,11 @@ public sealed class VoicePage : TilePage
                 }, wide: voice.Effect == VoiceEffect.None).Tip(voice.Description);
                 OnRefresh(() => tile.IsChecked = s.VoiceEffect == voice.Effect);
             }
-            if (group.Any(v => v.IsReal))
+            if (group.Any(v => v.IsPerson))
             {
                 var pitch = Amount("VoicePitch", "Pitch", -3, 3, () => s.VoicePitch, v => { s.VoicePitch = v; engine.Voice.PitchShift = v; engine.SaveSoon(); }, v => v > 0 ? $"+{v}" : v.ToString());
-                var status = Ui.Label("", "TextSmall", "Dim").Named("VoiceStatus");
-                status.TextWrapping = TextWrapping.Wrap;
-                OnRefresh(() =>
-                {
-                    bool real = VoiceCatalog.Get(s.VoiceEffect).IsReal, failed = real && engine.VoiceProblem != null;
-                    pitch.IsVisible = real;
-                    status.Text = failed ? engine.VoiceProblem : real && engine.Voice.LoadingRealVoice ? "Loading" : "";
-                    status.IsVisible = status.Text!.Length > 0;
-                    status.Use(TextBlock.ForegroundProperty, failed ? "Alert" : "Dim");
-                });
+                OnRefresh(() => pitch.IsVisible = VoiceCatalog.Get(s.VoiceEffect).IsPerson);
                 all.Children.Add(pitch);
-                all.Children.Add(status);
             }
         }
         Content = Scrolling(all);
@@ -425,6 +429,8 @@ public sealed class SettingsPage : Page
         push.Children[1].IsEnabled = Keys.Available;
 
         var starts = new[] { (Sides.None, "Off"), (Sides.Mic, "Mic"), (Sides.Speaker, "Speaker"), (Sides.Both, "Both") };
+        var pcMics = PcMic.Names().Union(s.PcMic.Length > 0 ? new[] { s.PcMic } : Array.Empty<string>()).Select(n => (n, Short(n))).Prepend(("", "Auto")).ToArray();
+        static string Short(string mic) => mic.IndexOf(" (") is > 0 and var at && mic.EndsWith(')') ? mic[(at + 2)..^1] : mic; // the device alone, without "Microphone"
         _tabs = new Control[]
         {
             Rows(
@@ -433,6 +439,7 @@ public sealed class SettingsPage : Page
                 gate,
                 Pick("Boost", "Boost", new[] { (0, "Off"), (VoiceProcessor.AutoBoost, "Auto"), (6, "+6 dB"), (12, "+12 dB"), (18, "+18 dB") }, () => s.BoostDb, v => s.BoostDb = v),
                 push,
+                Pick("PcMic", "PC mic", pcMics, () => s.PcMic, v => s.PcMic = v),
                 Pick("SeveralMics", "Several mics", new[] { (true, "Nearest leads"), (false, "All equal") }, () => s.FollowVoice, v => s.FollowVoice = v),
                 On("MuteSound", "Mute sound", () => s.MuteSound, v => s.MuteSound = v, "Two short notes that only you hear")),
             Rows(
@@ -450,6 +457,7 @@ public sealed class SettingsPage : Page
                 Switch("Autostart", OperatingSystem.IsWindows() ? "Start with Windows" : "Start at login", () => StartupEntry.IsEnabled, v => { try { StartupEntry.IsEnabled = v; } catch (Exception ex) { Log.Write(ex.Message); } }),
                 On("KeepRunning", "Keep running when closed", () => s.MinimizeToTrayOnClose, v => s.MinimizeToTrayOnClose = v),
                 On("OnTop", "Small sizes on top", () => s.CompactOnTop, v => s.CompactOnTop = v),
+                On("KeepOriginal", "Keep original", () => s.KeepOriginal, v => s.KeepOriginal = v, "Recordings also save your own voice"),
                 Wide("Recordings", "Recordings", () => { Directory.CreateDirectory(MicRecorder.Folder); Desktop.OpenFolder(MicRecorder.Folder); }, 16),
                 Wide("SoundSettings", "Sound settings", Desktop.OpenSoundSettings, 8),
                 Wide("ResetSettings", "Reset settings", engine.ResetSettings, 8))

@@ -4,14 +4,14 @@ Tested on Ubuntu 24.04 (X11 and Wayland) and Linux Mint 22.3. Needs a 64-bit Int
 
 ## Ubuntu, Mint, Debian
 
-    sudo apt install ./phonedots_1.2.0_amd64.deb
+    sudo apt install ./phonedots_1.5.0_amd64.deb
 
 Remove it with `sudo apt remove phonedots`.
 
 ## Other distributions
 
-    tar xzf phonedots-1.2.0-linux-x64.tar.gz
-    cd phonedots-1.2.0
+    tar xzf phonedots-1.5.0-linux-x64.tar.gz
+    cd phonedots-1.5.0
     ./install.sh
 
 No root needed. Remove it with `./install.sh remove`.

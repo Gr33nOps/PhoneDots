@@ -42,6 +42,7 @@ public static class Instance
 
     private static async Task ListenAsync()
     {
+        string? problem = null;
         while (true)
         {
             try
@@ -53,7 +54,7 @@ public static class Instance
             }
             catch (Exception ex)
             {
-                Log.Write($"Second copy: {ex.Message}");
+                if (ex.Message != problem) Log.Write($"Second copy: {problem = ex.Message}"); // once, not every second
                 await Task.Delay(1000);
             }
         }

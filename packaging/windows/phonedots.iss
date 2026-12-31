@@ -31,12 +31,12 @@ Name: desktop; Description: "Desktop shortcut"; Flags: unchecked
 [Files]
 Source: "{#Source}\*"; DestDir: "{app}"; Flags: recursesubdirs ignoreversion
 
-; Voice files of version 1.0, 260 MB that nothing uses any more
+; The AI voices of versions 1.0 to 1.4, 270 MB that nothing uses any more
 [InstallDelete]
+Type: files; Name: "{app}\voices\*.onnx"
+Type: files; Name: "{app}\voices\*.bin"
+Type: dirifempty; Name: "{app}\voices"
 Type: files; Name: "{app}\DirectML.dll"
-Type: files; Name: "{app}\voices\content.onnx"
-Type: files; Name: "{app}\voices\voice.onnx"
-Type: files; Name: "{app}\voices\pitch.onnx"
 Type: files; Name: "{app}\licenses\*.txt"
 
 [Icons]

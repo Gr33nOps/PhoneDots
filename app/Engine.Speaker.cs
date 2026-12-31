@@ -174,7 +174,7 @@ public sealed partial class Engine
         RenewEcho();
         if (_speakers.Count > 0) return;
         _ = StopSpeakerRecordingAsync();
-        if (_mics.Count == 0) _healthTimer.Stop();
+        if (_mics.Count == 0 && _calls.Count == 0) _healthTimer.Stop();
     }
 
     private void StopSpeakerLink(SpeakerLink link)
@@ -197,7 +197,9 @@ public sealed partial class Engine
     /// </summary>
     private void UpdateEcho()
     {
-        bool wanted = _speakers.Any(l => l.Speaker != null) && Settings.RemoveEcho;
+        // The canceller follows one sound. What the phones play is the usual one, a call heard on the PC the other.
+        bool phonesPlay = _speakers.Any(l => l.Speaker != null), callHere = !phonesPlay && _calls.Any(l => l.Player != null);
+        bool wanted = (phonesPlay || callHere) && Settings.RemoveEcho;
         var removers = new List<EchoRemover>();
         foreach (var source in _mics.Select(l => l.Source).OfType<MicSource>())
         {
@@ -215,6 +217,7 @@ public sealed partial class Engine
         }
         var recorder = _speakerRecorder;
         var all = removers.ToArray();
+        _callEchoes = callHere ? all : Array.Empty<EchoRemover>();
         _hub.Tap = all.Length == 0 && recorder == null ? null : piece =>
         {
             foreach (var echo in all) echo.Played(piece);

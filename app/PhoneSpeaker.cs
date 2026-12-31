@@ -70,17 +70,24 @@ public sealed class PhoneSpeaker : IDisposable
     private readonly byte[] _plain = new byte[1500];
     private readonly byte[] _packet = new byte[1600];
     private readonly byte[] _raw = new byte[3 + 8 + PieceBytes];
+    private readonly bool _forCalls;
 
     /// <summary>Raised once when the link ends without <see cref="Dispose"/>, with the reason.</summary>
     public event Action<string>? Failed;
     public event Action<SpeakerReport>? Reported;
 
+    /// <summary>Gets the sound of the phone's apps, numbered pieces of 20 ms of Opus, once <see cref="HearCalls"/> is on.</summary>
+    public volatile Action<int, byte[]>? CallSound;
+    public event Action<string>? CallSoundFailed;
+
     public volatile SpeakerPart Part;
     public SpeakerReport? Latest { get; private set; }
     public bool IsDirect => _useDirect;
 
-    public PhoneSpeaker(PhoneManager phones)
+    /// <param name="forCalls">The sound becomes the phone's microphone instead of being played.</param>
+    public PhoneSpeaker(PhoneManager phones, bool forCalls = false)
     {
+        _forCalls = forCalls;
         _phones = phones;
         OpusCodecFactory.AttemptToUseNativeLibrary = false;
         _encoder = OpusCodecFactory.CreateEncoder(PcSound.SampleRate, 2, OpusApplication.OPUS_APPLICATION_AUDIO);
@@ -100,7 +107,7 @@ public sealed class PhoneSpeaker : IDisposable
 
     /// <summary>Starts the phone's half and waits until it plays. Returns what went wrong, or null.</summary>
     /// <param name="sound">Where the PC's sound comes from. The phone joins it once it is ready.</param>
-    public async Task<string?> StartAsync(string target, int delayMs, SpeakerHub sound)
+    internal async Task<string?> StartAsync(string target, int delayMs, IPieces sound)
     {
         if (_phones.AdbPath is not { } adb) return Tools.Missing;
         bool wireless = target.Contains(':');
@@ -124,7 +131,7 @@ public sealed class PhoneSpeaker : IDisposable
         if (_stopped) return "Cancelled";
 
         string name = $"phonedots_{Random.Shared.NextInt64():x}";
-        var start = new ProcessStartInfo(adb, $"-s {target} shell CLASSPATH={remote} exec app_process / phonedots.Speaker {name} {(wireless ? 180 : 50)}")
+        var start = new ProcessStartInfo(adb, $"-s {target} shell {(_forCalls ? "trap '' HUP; " : "")}CLASSPATH={remote} exec app_process / phonedots.Speaker {name} {(!wireless ? 50 : _forCalls ? 120 : 180)}{(_forCalls ? " calls" : "")}") // without HUP it outlives a lost connection
         {
             UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true
         };
@@ -137,6 +144,7 @@ public sealed class PhoneSpeaker : IDisposable
         process.OutputDataReceived += (_, e) =>
         {
             if (e.Data == "waiting") waiting.TrySetResult();
+            else if (e.Data?.StartsWith("hear ") == true) CallSoundFailed?.Invoke(e.Data[5..]);
             else if (e.Data?.StartsWith("error ") == true) { _programError = e.Data[6..]; Log.Write($"Speaker on the phone: {e.Data}"); }
         };
         process.ErrorDataReceived += (_, e) => { if (!string.IsNullOrWhiteSpace(e.Data)) _programError ??= e.Data; };
@@ -201,6 +209,11 @@ public sealed class PhoneSpeaker : IDisposable
             while (reader.ReadLine() is { } line)
             {
                 if (line.StartsWith("c ")) ClockAnswer(line);
+                else if (line.StartsWith("a "))
+                {
+                    var parts = line.Split(' ');
+                    CallSound?.Invoke(int.Parse(parts[1]), Convert.FromBase64String(parts[2]));
+                }
                 else if (line.StartsWith("u ")) port.TrySetResult(int.Parse(line[2..]));
                 else if (SpeakerReport.Parse(line) is { } report)
                 {
@@ -229,6 +242,12 @@ public sealed class PhoneSpeaker : IDisposable
     }
 
     public void SetVolume(int percent) => Command(1, new[] { (byte)Math.Clamp(percent, 0, 100) });
+
+    /// <summary>Whether the sound of the phone's apps comes here instead of out of the phone.</summary>
+    public void HearCalls(bool on) => Command(7, new[] { on ? (byte)1 : (byte)0 });
+
+    /// <summary>Lets the phone have its microphone back at once. After a lost connection it waits a moment for the PC to return.</summary>
+    public void Goodbye() => Command(8, default);
 
     public void SetDelay(int ms)
     {
@@ -426,7 +445,7 @@ public sealed class PhoneSpeaker : IDisposable
     /// <summary>The phone names the pieces it is missing, and they are sent once more.</summary>
     private async Task AnswerRequests()
     {
-        var plain = new byte[256];
+        var plain = new byte[1600];
         var nonce = new byte[12];
         while (!_stopped)
         {
@@ -435,12 +454,23 @@ public sealed class PhoneSpeaker : IDisposable
                 byte[] message = (await _direct!.ReceiveAsync()).Buffer;
                 long now = SpeakerHub.Now;
                 int length = message.Length - 20;
-                if (length is < 4 or > 200) continue;
+                if (length is < 4 or > 1500) continue;
                 message.AsSpan(0, 4).CopyTo(nonce.AsSpan(8));
                 _askCipher!.Decrypt(nonce, message.AsSpan(4, length), message.AsSpan(4 + length, 16), plain.AsSpan(0, length));
                 if (length == 20 && BinaryPrimitives.ReadInt32BigEndian(plain) == -1)
                 {
                     ClockAnswer(BinaryPrimitives.ReadInt64BigEndian(plain.AsSpan(4)), BinaryPrimitives.ReadInt64BigEndian(plain.AsSpan(12)), now);
+                    continue;
+                }
+                if (length > 9 && BinaryPrimitives.ReadInt32BigEndian(plain) == -2)
+                {
+                    int first = BinaryPrimitives.ReadInt32BigEndian(plain.AsSpan(4));
+                    for (int n = 0, at = 9; n < plain[8]; n++)
+                    {
+                        int size = BinaryPrimitives.ReadInt16BigEndian(plain.AsSpan(at));
+                        CallSound?.Invoke(first + n, plain.AsSpan(at + 2, size).ToArray());
+                        at += 2 + size;
+                    }
                     continue;
                 }
                 for (int i = 0; i < length; i += 4)

@@ -2,7 +2,7 @@
 
 You need the .NET 9 SDK or newer and Python 3.
 
-The voice models and two native libraries are too large for Git. Fetch them first (about 210 MB):
+The native libraries are too large for Git. Fetch them first (about 85 MB):
 
     python packaging/get-files.py
 
@@ -28,7 +28,7 @@ These can be made on Windows too. You also need the unpacked Linux release of sc
 
 ## The part that runs on the phone
 
-`app/speaker.jar` plays the PC's sound on the phone. It is already built. After changing `phone/Speaker.java`, run `phone/build.sh` (needs a JDK and the Android SDK).
+`app/speaker.jar` plays the PC's sound on the phone, and gives its calls your voice from the PC. It is already built. After changing anything in `phone`, run `phone/build.sh` (needs a JDK and the Android SDK).
 
 ## Folders
 

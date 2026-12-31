@@ -112,7 +112,7 @@ public sealed class SideView : UserControl
         MarkState.Connecting => "Connecting",
         MarkState.Muted => "Muted",
         MarkState.Waiting => "Hold to talk",
-        _ => !speaker ? engine.VoiceStopped ? "Silent" : engine.Voice.LoadingRealVoice ? "Loading voice" : "On" : engine.Playing ? "Playing" : "Ready"
+        _ => !speaker ? "On" : engine.Playing ? "Playing" : "Ready"
     };
 
     /// <summary>A short message under the state, or null for what is usually there.</summary>

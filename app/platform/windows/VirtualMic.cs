@@ -83,11 +83,14 @@ internal sealed class VirtualMic : IDisposable
     /// <summary>What programs call this mic.</summary>
     public const string Name = "CABLE Output";
 
+    /// <summary>Known after <see cref="PrepareAsync"/>.</summary>
+    public static bool Exists => _deviceId != null;
+
     public static void Start() { }
     public static void Stop() { }
 
     /// <summary>Finds the cable and makes it the default microphone. Returns what went wrong, or null.</summary>
-    public static async Task<string?> PrepareAsync()
+    public static async Task<string?> PrepareAsync(bool makeDefault = true)
     {
         string? input = AudioEngine.FindDeviceIdByName(0, "CABLE Input (VB-Audio Virtual Cable)");
         string? output = AudioEngine.FindDeviceIdByName(1, "CABLE Output (VB-Audio Virtual Cable)");
@@ -96,7 +99,7 @@ internal sealed class VirtualMic : IDisposable
         _spareId = AudioEngine.FindDeviceIdByName(0, "CABLE In 16ch");
         AudioEngine.ResetCableLevels(input, output);
         if (_spareId != null) AudioEngine.ResetCableLevels(_spareId);
-        await AudioEngine.SetDefaultMicrophoneAsync(output);
+        if (makeDefault) await AudioEngine.SetDefaultMicrophoneAsync(output);
         return null;
     }
 

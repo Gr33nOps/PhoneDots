@@ -40,11 +40,16 @@ import javax.crypto.spec.SecretKeySpec;
  *   5 = what time is it (the PC's clock, eight bytes). The answer is "c" with that and this phone's clock
  *   6 = this phone's clock minus the PC's (eight bytes), then how many ms after the PC every phone should be
  *       heard (two bytes, 0 = this phone is alone and chooses for itself)
+ *   7 = send the sound of this phone's apps to the PC (one byte, 0 or 1), see Calls
+ *   8 = the PC is done, as opposed to a lost connection
+ * Started with "calls" as the third word, the sound becomes the phone's microphone instead of being played.
  * Over Wi-Fi the sound comes straight to that port instead, because adb waits for a reply to every
  * piece it sends and falls seconds behind on a busy network. Each packet: a four byte counter, then
  * encrypted (AES-GCM): number of the first piece, how many, when the PC heard the end of the last one, and for each its length and Opus data (20 ms).
  * Missing pieces are asked for again on the same port. A packet without pieces asks for the time, like command 5.
  * The answer is -1, that time and this phone's clock.
+ * Sound for the PC goes the same two ways: a packet with -2, the number of the first piece, how many, and for each its
+ * length and Opus data, or over adb a line "a number base64".
  * To the PC, on the adb connection: one line of text about twice a second, see report().
  */
 public final class Speaker {
@@ -81,12 +86,19 @@ public final class Speaker {
     private static volatile int lagMs = -1, needMs = -1;
     private static volatile AudioTrack track;
     private static final Object more = new Object();
+    private static boolean calls;      // be the phone's microphone
+    private static volatile boolean goodbye;
+    private static volatile SocketAddress pcAddress;
+    private static DatagramSocket directSocket;
+    private static SecretKeySpec directKey;
 
     public static void main(String[] args) {
         try {
             String name = args[0];
             startMs = targetMs = Integer.parseInt(args[1]);
+            calls = args.length > 2 && args[2].equals("calls");
             Looper.prepareMainLooper(); // AudioTrack posts its events to a looper
+            if (calls) Calls.begin();
             LocalServerSocket server = new LocalServerSocket(name);
             System.out.println("waiting");
             // Without a PC nothing would ever end this program
@@ -100,14 +112,14 @@ public final class Speaker {
             server.close();
             run(socket);
         } catch (Throwable e) {
-            System.out.println("error " + e);
+            System.out.println("error " + (calls ? Calls.cause(e) : e));
             e.printStackTrace(System.out);
         }
         System.exit(0);
     }
 
     private static void run(LocalSocket socket) throws Exception {
-        track = open(false);
+        track = calls ? Calls.track() : open(false);
 
         OutputStream out = socket.getOutputStream();
         Thread reporter = new Thread(() -> {
@@ -142,7 +154,9 @@ public final class Speaker {
         }
         closed = true;
         synchronized (more) { more.notifyAll(); }
+        if (calls) Calls.hear(false, null);
         player.join(500);
+        if (calls && !goodbye) Calls.hold(track, 15000);
         track.pause();
         track.flush();
         track.release();
@@ -213,10 +227,41 @@ public final class Speaker {
                     togetherMs = (data[8] & 255) << 8 | (data[9] & 255);
                     clockKnown = true;
                     break;
+                case 7:
+                    if (calls) Calls.hear(data[0] != 0, (number, piece) -> sendHeard(number, piece, out));
+                    break;
+                case 8:
+                    goodbye = true;
+                    return;
                 default:
             }
         }
     }
+
+    private static byte[] before; // the piece sent last, which goes along once more
+    private static Cipher heardCipher;
+
+    /** On its own thread. The counters start at 0xC0000000, far from those of the other answers. */
+    private static void sendHeard(int number, byte[] piece, OutputStream out) throws Exception {
+        SocketAddress pc = pcAddress;
+        if (!direct || pc == null) {
+            byte[] line = ("a " + number + " " + android.util.Base64.encodeToString(piece, android.util.Base64.NO_WRAP) + "\n").getBytes("UTF-8");
+            synchronized (out) {
+                out.write(line);
+                out.flush();
+            }
+            return;
+        }
+        if (heardCipher == null) heardCipher = Cipher.getInstance("AES/GCM/NoPadding");
+        boolean both = number > 0 && before != null && before.length + piece.length < 1300;
+        ByteBuffer body = ByteBuffer.allocate(1500).putInt(-2).putInt(both ? number - 1 : number).put((byte) (both ? 2 : 1));
+        if (both) body.putShort((short) before.length).put(before);
+        body.putShort((short) piece.length).put(piece);
+        before = piece;
+        tell(directSocket, pc, heardCipher, directKey, 0xC0000000 + heardPackets++, body.array(), body.position());
+    }
+
+    private static int heardPackets;
 
     private static void arrived(int count) {
         received = count;
@@ -232,6 +277,8 @@ public final class Speaker {
         direct = true;
         DatagramSocket socket = new DatagramSocket(0);
         socket.setReceiveBufferSize(1 << 18);
+        directSocket = socket;
+        directKey = key;
         Thread thread = new Thread(() -> {
             Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_AUDIO);
             try {
@@ -270,7 +317,7 @@ public final class Speaker {
             } catch (Exception e) {
                 continue; // not from the PC
             }
-            pc = packet.getSocketAddress();
+            pc = pcAddress = packet.getSocketAddress();
             ByteBuffer body = ByteBuffer.wrap(plain, 0, length);
             int first = body.getInt(), count = body.get();
             long heard = body.getLong();
@@ -394,7 +441,7 @@ public final class Speaker {
         boolean stamped = false;
         double late = 0, travel = -1; // smoothed: microseconds too late compared with the other phones, and on the way here
         boolean wasTogether = false, steady = false;
-        long aloneSince = 0;
+        long aloneSince = 0, resumed = System.nanoTime() - 2_000_000_000L;
         track.play();
 
         while (!closed) {
@@ -408,7 +455,7 @@ public final class Speaker {
             if (together) aloneSince = 0;
             else if (steady && aloneSince == 0) aloneSince = System.nanoTime();
             // Back to the quick way only after half a minute, because the other phone may just be reconnecting
-            if (steady ? aloneSince != 0 && System.nanoTime() - aloneSince > 30_000_000_000L : together) {
+            if (calls) { /* there is only one way */ } else if (steady ? aloneSince != 0 && System.nanoTime() - aloneSince > 30_000_000_000L : together) {
                 AudioTrack old = track;
                 steady = !steady;
                 track = open(steady);
@@ -466,7 +513,7 @@ public final class Speaker {
                     level = target;
                     playing = true;
                     silentBlocks = 0;
-                } else if (++silentBlocks > 200 && quiet()) {
+                } else if (++silentBlocks > 200 && quiet() && !calls) { // an app that records must keep getting silence
                     // Nothing for two seconds: let the phone's audio hardware sleep
                     track.pause();
                     track.flush();
@@ -487,7 +534,7 @@ public final class Speaker {
 
             if (playing && !prepare(position)) {
                 playing = false;
-                if (!quiet()) {
+                if (!quiet() && System.nanoTime() - resumed > 1_500_000_000L) {
                     gaps++;
                     lastGap = System.nanoTime();
                     if (automatic) targetMs = Math.min(LONGEST_MS, targetMs + Math.max(20, targetMs / 4));
@@ -535,7 +582,15 @@ public final class Speaker {
                 java.util.Arrays.fill(block, (short) 0);
                 if (!quiet()) gapMs += 10;
             }
-            if (track.write(block, 0, block.length) < 0) { // the output device went away
+            long asked = System.nanoTime();
+            int written = track.write(block, 0, block.length);
+            if (calls && System.nanoTime() - asked > 80_000_000L) {
+                // No app was recording, so nobody took the sound. What has piled up is too old for the one that starts now.
+                resumed = System.nanoTime();
+                if (playing) position = skipTo(position, target);
+                level = target;
+            }
+            if (written < 0) { // the output device went away
                 closed = true;
                 System.out.println("error The phone stopped the sound");
             }

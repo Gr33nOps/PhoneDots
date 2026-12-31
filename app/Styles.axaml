@@ -160,7 +160,7 @@
             <Panel>
               <Border Name="Fill" Background="{TemplateBinding Background}" CornerRadius="{TemplateBinding CornerRadius}" />
               <Grid ColumnDefinitions="*,28">
-                <ContentControl Margin="12,0,0,0" VerticalAlignment="Center" Content="{TemplateBinding SelectionBoxItem}" ContentTemplate="{TemplateBinding ItemTemplate}" />
+                <ContentPresenter Margin="12,0,0,0" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" Content="{TemplateBinding SelectionBoxItem}" ContentTemplate="{TemplateBinding ItemTemplate}" />
                 <Path Grid.Column="1" Data="M0,0 L4,4 L8,0" Stroke="{DynamicResource Dim}" StrokeThickness="{DynamicResource IconLine}" StrokeLineCap="Round" StrokeJoin="Round" HorizontalAlignment="Center" VerticalAlignment="Center" />
               </Grid>
               <Border Name="Focus" BorderBrush="{DynamicResource Text}" BorderThickness="2" CornerRadius="{TemplateBinding CornerRadius}" IsVisible="False" />

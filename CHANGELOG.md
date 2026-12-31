@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.5.0 - 2027-01-01
+
+- Use a phone for calls: its calls, Discord and voice messages hear your voice from the PC instead of the phone's own mic, with the voice changer if it is on. Nothing is installed on the phone. It needs Android 10 or newer.
+- Hear that phone's calls on the PC.
+- Use the PC's own mic, alone or next to your phones.
+- New, simple Woman, Man and Child instead of the five AI voices. They change your own voice, so your words, feeling and language stay yours. They need about 1% of one processor core, start at once and add less than a tenth of a second.
+- The app takes about 300 MB less space.
+- Keep original saves your own voice next to each recording.
+- VB-Cable is no longer needed when only a phone receives your voice.
+- The Pitch slider goes back to 0 once, because it was set for the old voices.
+
 ## 1.2.0 - 2026-12-29
 
 - Five real voices: Young woman, Woman, Young man, Man and Child.

@@ -8,17 +8,16 @@ APP is what dotnet published, SCRCPY the unpacked scrcpy release for Linux (gith
 import gzip, io, os, sys, tarfile, time
 from pathlib import Path
 
-VERSION = "1.2.0"
+VERSION = "1.5.0"
 app, scrcpy, out = map(Path, sys.argv[1:4])
 here = Path(__file__).parent
 root = here.parent.parent
 now = int(time.time())
 PROGRAMS = {"PhoneDots", "createdump", "scrcpy", "adb", "install.sh"}
-SKIP = {"onnxruntime.dll", "onnxruntime.lib", "onnxruntime_providers_shared.dll", "onnxruntime_providers_shared.lib"}  # for Windows
 
 files = {}  # place inside the app's folder -> content or file
 for path in sorted(app.rglob("*")):
-    if path.is_file() and path.name not in SKIP and path.suffix != ".pdb":
+    if path.is_file() and path.suffix != ".pdb":
         files[path.relative_to(app).as_posix()] = path
 for name in ("scrcpy", "adb", "scrcpy-server"):
     files["tools/" + name] = scrcpy / name
@@ -46,7 +45,7 @@ def add(tar, name, content, folders):
     data = content.read_bytes() if isinstance(content, Path) else content.encode()
     info = tarfile.TarInfo(name)
     info.size, info.mtime = len(data), now
-    info.mode = 0o755 if parts[-1:] != ["voices"] and name.split("/")[-1] in PROGRAMS | {"postinst", "postrm"} else 0o644
+    info.mode = 0o755 if name.split("/")[-1] in PROGRAMS | {"postinst", "postrm"} else 0o644
     info.uname = info.gname = "root"
     tar.addfile(info, io.BytesIO(data))
     return len(data)

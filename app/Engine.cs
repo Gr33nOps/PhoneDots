@@ -23,7 +23,7 @@ public sealed partial class Engine
     private readonly Hotkeys _hotkeys = new();
     private readonly Dictionary<string, WifiKeepAwake> _keepAwake = new(); // by address
     private readonly Dictionary<string, (int percent, bool charging, long askedAt, bool warned)> _batteries = new(); // by phone id
-    private MicRecorder? _recorder;
+    private MicRecorder? _recorder, _originalRecorder;
     private bool _cableWarned, _closed;
 
     private static readonly int[] AutoDelays = { 50, 150, 300, 500 };
@@ -50,16 +50,16 @@ public sealed partial class Engine
         _pcOutput = new PcOutput(Manager);
         _pcOutput.Restore(); // in case the app was ended while the PC was silent
         Pairer = new PhonePairing(Manager);
+        _mixer.Finished = _callHub.Voice;
 
         Talk.Changed += () => Post(Update);
         _applyTimer.Tick += ApplyTimer_Tick;
         _healthTimer.Tick += HealthTimer_Tick;
         _saveTimer.Tick += (_, _) => { _saveTimer.Stop(); Manager.SaveSettings(); };
         Voice.StrongRemovalFailed += message => Post(() => { Log.Write(message); Say(message, true); });
-        Voice.RealVoiceReady += () => Post(() => { VoiceProblem = null; Update(); });
-        Voice.RealVoiceFailed += message => Post(() => { VoiceProblem = message; Say(message, true); Update(); });
         _hub.Failed += reason => Post(() => { foreach (var link in _speakers.ToList()) SpeakerLost(link, link.Speaker, reason); });
         _hotkeys.Pressed += key => Post(() => HandleHotkey(key));
+        Voice.UsualPitch = Settings.UsualPitch;
         ApplySettings();
     }
 
@@ -98,6 +98,14 @@ public sealed partial class Engine
         _monitor.Dispose();
         var speakers = _speakers.Select(l => l.Speaker).OfType<PhoneSpeaker>().ToList();
         _speakers.Clear();
+        foreach (var link in _calls)
+        {
+            link.Player?.Dispose();
+            if (link.Speaker is not { } calls) continue;
+            calls.Goodbye();
+            speakers.Add(calls);
+        }
+        _calls.Clear();
         ApplyPhoneOnly(); // gives the PC its sound and volume keys back
         foreach (var link in _mics.ToList()) RemoveMic(link);
         UpdateEcho();
@@ -106,6 +114,8 @@ public sealed partial class Engine
         Task.WhenAll(speakers.Select(s => Task.Run(s.Dispose))).Wait(3000);
         _speakerRecorder?.Stop();
         Voice.OutputTap = null;
+        Voice.InputTap = null;
+        _originalRecorder?.Stop();
         _recorder?.Stop(); // leaves a finished WAV; converting could hold up the exit
         Talk.Dispose();
         Voice.Dispose();
@@ -150,7 +160,7 @@ public sealed partial class Engine
                 ? _speakers.Where(l => l.State == LinkState.On).Select(l => l.Phone).ToList()
                 : _mics.Where(l => l.State == LinkState.On).Select(l => l.Phone).ToList();
             if (inUse.Count == 0) inUse = Remembered(Shown);
-            return inUse.Count switch { 0 => Searching ? "Searching" : "Add a phone", 1 => inUse[0].Name, _ => $"{inUse.Count} phones" };
+            return inUse.Count switch { 0 => Searching ? "Searching" : "Add a phone", 1 => inUse[0].Name, _ => $"{inUse.Count} {(inUse.Any(p => p.IsPc) ? "mics" : "phones")}" };
         }
     }
 
@@ -159,7 +169,7 @@ public sealed partial class Engine
     {
         var ids = side == Sides.Mic ? Settings.MicPhones : Settings.SpeakerPhones;
         // A phone can be listed twice, over Wi-Fi and USB. The list has the preferred one first.
-        var found = Phones.Where(p => ids.Contains(p.Id)).DistinctBy(p => p.Id).ToList();
+        var found = (side == Sides.Mic ? Phones.Append(Pc) : Phones).Where(p => ids.Contains(p.Id)).DistinctBy(p => p.Id).ToList();
         if (found.Any(p => p.IsOnline)) found.RemoveAll(p => !p.IsOnline);
         if (found.Count == 0 && Selected != null) found.Add(Selected);
         return found;
@@ -218,31 +228,36 @@ public sealed partial class Engine
 
     private void UpdatePhoneRows()
     {
-        foreach (var phone in Phones)
+        foreach (var phone in Phones.Append(Pc))
         {
             var mic = _mics.Find(l => l.Phone.Id == phone.Id && l.Phone.Target == phone.Target);
             var speaker = _speakers.Find(l => l.Phone.Id == phone.Id && l.Phone.Target == phone.Target);
             phone.Mic = mic?.State ?? LinkState.Off;
             phone.Speaker = speaker?.State ?? LinkState.Off;
+            var call = _calls.Find(l => l.Phone.Id == phone.Id && l.Phone.Target == phone.Target);
+            phone.Call = call?.State ?? LinkState.Off;
             if (speaker != null && Environment.TickCount64 - speaker.VolumeSetAt > 1500) phone.SpeakerVolume = speaker.Volume;
             var tuning = Settings.Tuning.GetValueOrDefault(phone.Id);
             phone.MicLevel = tuning?.MicLevel ?? 100;
             phone.Part = tuning?.Part ?? SpeakerPart.Both;
-            string problem = mic?.Problem is { Length: > 0 } a ? a : speaker?.Problem ?? "";
+            phone.CallOnPc = tuning?.CallOnPc ?? false;
+            string problem = mic?.Problem is { Length: > 0 } a ? a : speaker?.Problem is { Length: > 0 } b ? b : call?.Problem ?? "";
+            if (problem.Length == 0 && phone.Call == LinkState.On && !MicOn) problem = "No mic is on";
             phone.HasProblem = problem.Length > 0;
             phone.Detail = problem.Length > 0 ? problem
-                : mic == null && speaker == null ? phone.IsOnline ? phone.ConnectionType : "Not found"
-                : phone.Mic == LinkState.Connecting || phone.Speaker == LinkState.Connecting ? "Connecting"
-                : Summary(phone, speaker);
+                : phone.IsPc ? ""
+                : mic == null && speaker == null && call == null ? phone.IsOnline ? phone.ConnectionType : "Not found"
+                : phone.Mic == LinkState.Connecting || phone.Speaker == LinkState.Connecting || phone.Call == LinkState.Connecting ? "Connecting"
+                : Summary(phone, speaker?.Speaker ?? call?.Speaker);
         }
     }
 
     /// <summary>"Strong Wi-Fi, 80%, 0.3 s behind"</summary>
-    private string Summary(DiscoveredPhone phone, SpeakerLink? speaker)
+    private string Summary(DiscoveredPhone phone, PhoneSpeaker? speaker)
     {
         string text = LinkQuality(phone);
         if (_batteries.TryGetValue(phone.Id, out var b) && b.percent > 0) text += $", {b.percent}%";
-        if (speaker?.Speaker?.Latest is { } report)
+        if (speaker?.Latest is { } report)
         {
             if (report.TotalMs > 0) text += $", {report.TotalMs / 1000.0:0.0} s behind";
             if (report.OutputName.Length > 0) text += $", {report.OutputName}";
@@ -252,7 +267,7 @@ public sealed partial class Engine
 
     public async Task SwitchMicAsync(DiscoveredPhone phone)
     {
-        Selected = phone;
+        if (!phone.IsPc) Selected = phone;
         if (_mics.Find(l => l.Phone.Target == phone.Target) is { } link)
         {
             DisconnectMic(link);
@@ -272,6 +287,7 @@ public sealed partial class Engine
             Unremember(Settings.SpeakerPhones, phone);
             return;
         }
+        if (_calls.Any(l => l.Phone.Id == phone.Id)) SetCallOnPc(phone, false); // see ApplyCallSound
         RememberPhone(Sides.Speaker, phone);
         await ConnectSpeakerAsync(phone);
     }
@@ -297,6 +313,7 @@ public sealed partial class Engine
     {
         if (_mics.Find(l => l.Phone.Id == phone.Id) is { } mic) DisconnectMic(mic);
         if (_speakers.Find(l => l.Phone.Id == phone.Id) is { } speaker) DisconnectSpeaker(speaker);
+        if (_calls.Find(l => l.Phone.Id == phone.Id) is { } call) DisconnectCall(call);
         await Manager.ForgetPhoneAsync(phone);
         await SearchAsync();
     }
@@ -321,11 +338,8 @@ public sealed partial class Engine
         : Talk.Muted ? MarkState.Muted : Talk.WaitingForKey ? MarkState.Waiting : MarkState.Live;
 
     /// <summary>What is wrong right now, or empty.</summary>
+    public string MicProblem => _micProblem;
     private string _micProblem = "";
-    public string MicProblem => VoiceStopped ? VoiceProblem! : _micProblem;
-
-    /// <summary>The chosen voice can't be made, so nothing is sent instead of the user's own voice.</summary>
-    public bool VoiceStopped => MicOn && VoiceProblem != null && VoiceCatalog.Get(Settings.VoiceEffect).IsReal;
     public float MicPeak => MicOn && !Voice.Muted ? Voice.OutputPeak : 0;
 
     public async Task ToggleMicAsync()
@@ -392,7 +406,7 @@ public sealed partial class Engine
         }
 
         var phone = link.Phone;
-        if (error == null && link.Stream != null)
+        if (error == null && (link.Stream != null || link.PcMic != null))
         {
             link.State = LinkState.On;
             link.Checks = 0;
@@ -416,10 +430,11 @@ public sealed partial class Engine
     private async Task<string?> StartStreamAsync(MicLink link, Func<bool> replaced)
     {
         var phone = link.Phone;
+        if (phone.IsPc) return await StartPcMicAsync(link, replaced);
         if (Manager.ScrcpyPath is not { } scrcpy || !File.Exists(scrcpy)) return Tools.Missing;
         if (phone.Target.Contains(':') && !(await Manager.ConnectWirelessAsync(phone.Target)).ok) return $"Can't reach {phone.Name}";
         if (replaced()) return null;
-        if (await VirtualMic.PrepareAsync() is { } missing) return missing;
+        if (await VirtualMic.PrepareAsync() is { } missing && _calls.Count == 0) return missing; // the voice has another way out
         if (replaced()) return null; // cancelled before the stream was launched
         StopStrayStreams();
 
@@ -498,7 +513,7 @@ public sealed partial class Engine
         if (_mics.Count > 0) return;
         _monitor.Stop();
         _ = StopRecordingAsync();
-        if (_speakers.Count == 0) _healthTimer.Stop();
+        if (_speakers.Count == 0 && _calls.Count == 0) _healthTimer.Stop();
     }
 
     private void StopStream(MicLink link)
@@ -509,6 +524,11 @@ public sealed partial class Engine
             try { if (!stream.HasExited) stream.Kill(true); }
             catch { }
             stream.Dispose();
+        }
+        if (link.PcMic is { } own)
+        {
+            link.PcMic = null;
+            Task.Run(own.Dispose);
         }
         if (link.Source is not { } source) return;
         link.Source = null;
@@ -532,10 +552,10 @@ public sealed partial class Engine
     // scrcpy reports once a second how many samples it had to replace with silence
     [GeneratedRegex(@"underflow=(\d+)")] private static partial Regex UnderflowLog();
 
-    private async void MicLost(MicLink link, Process stream)
+    private async void MicLost(MicLink link, object stream)
     {
         // While connecting, StartStreamAsync notices the exit itself
-        if (stream != link.Stream || link.State != LinkState.On || !_mics.Contains(link)) return;
+        if (stream != link.Stream && stream != link.PcMic || link.State != LinkState.On || !_mics.Contains(link)) return;
         Log.Write($"Connection to {link.Phone.Name} lost");
         if (Settings.AutoReconnect) await RunMicAsync(link, reconnecting: true);
         else
@@ -549,7 +569,7 @@ public sealed partial class Engine
 
     private async Task CheckBatteriesAsync()
     {
-        var phones = _mics.Select(l => l.Phone).Concat(_speakers.Select(l => l.Phone)).DistinctBy(p => p.Id).ToList();
+        var phones = _mics.Select(l => l.Phone).Concat(_speakers.Select(l => l.Phone)).Concat(_calls.Select(l => l.Phone)).Where(p => !p.IsPc).DistinctBy(p => p.Id).ToList();
         foreach (var phone in phones)
         {
             _batteries.TryGetValue(phone.Id, out var known);
@@ -565,6 +585,12 @@ public sealed partial class Engine
     private async void HealthTimer_Tick(object? sender, EventArgs e)
     {
         CheckSpeakers();
+        CheckCalls();
+        if (MicOn && VoiceCatalog.Get(Settings.VoiceEffect).IsPerson && Voice.UsualPitch is var pitch && Math.Abs(pitch - Settings.UsualPitch) > 2)
+        {
+            Settings.UsualPitch = pitch;
+            SaveSoon();
+        }
         await CheckBatteriesAsync();
         MicLink? weak = null;
         foreach (var link in _mics.Where(l => l.State == LinkState.On).ToList())
@@ -610,7 +636,7 @@ public sealed partial class Engine
     private void UpdateKeepAwake()
     {
         bool keepAwake = Settings.KeepWifiAwake;
-        var wanted = _mics.Select(l => l.Phone).Concat(_speakers.Select(l => l.Phone))
+        var wanted = _mics.Select(l => l.Phone).Concat(_speakers.Select(l => l.Phone)).Concat(_calls.Select(l => l.Phone))
             .Where(p => p.Target.Contains(':')).Select(p => p.Target.Split(':')[0]).ToHashSet();
         foreach (var (host, running) in _keepAwake.ToList())
         {
@@ -654,6 +680,11 @@ public sealed partial class Engine
             try
             {
                 _recorder = new MicRecorder();
+                if (Settings.KeepOriginal)
+                {
+                    _originalRecorder = new MicRecorder("Mic original");
+                    Voice.InputTap = _originalRecorder.Add;
+                }
                 Voice.OutputTap = _recorder.Add;
             }
             catch (Exception ex) { Say($"Can't record: {ex.Message}", true); }
@@ -664,9 +695,11 @@ public sealed partial class Engine
     private async Task StopRecordingAsync()
     {
         if (_recorder is not { } recorder) return;
-        Voice.OutputTap = null;
-        _recorder = null;
+        var original = _originalRecorder;
+        Voice.OutputTap = Voice.InputTap = null;
+        _recorder = _originalRecorder = null;
         Update();
+        if (original != null) await original.FinishAsync();
         Say($"Saved {Path.GetFileName(await recorder.FinishAsync())}");
     }
 
@@ -681,9 +714,6 @@ public sealed partial class Engine
     }
 
     // ---- Settings ----
-
-    /// <summary>Why the chosen real voice can't be used, or null.</summary>
-    public string? VoiceProblem { get; private set; }
 
     public void SaveSoon()
     {
@@ -726,8 +756,14 @@ public sealed partial class Engine
 
     private string StreamOptionsFor(MicLink link)
     {
+        if (link.Phone.IsPc) return $"PC mic {Settings.PcMic}";
         string codec = Settings.HdRawAudio ? "--audio-codec=raw" : "--audio-codec=opus --audio-bit-rate=192K";
-        return $"--audio-source={Settings.VoicePreset} {codec} --audio-buffer={DelayFor(link)}";
+        // The call mode's noise removal and automatic volume leave marks that a changed voice makes worse
+        string source = Settings.VoicePreset == "mic-voice-communication" && VoiceCatalog.Get(Settings.VoiceEffect).IsPerson
+            ? "mic-voice-recognition" : Settings.VoicePreset;
+        // The only kind that stays the real microphone on a phone whose apps get the finished voice
+        if (_calls.Any(l => l.Phone.Id == link.Phone.Id)) source = "mic-unprocessed";
+        return $"--audio-source={source} {codec} --audio-buffer={DelayFor(link)}";
     }
 
     private int DelayFor(MicLink link) => Settings.BufferMs > 0 ? Settings.BufferMs
@@ -749,7 +785,9 @@ public sealed partial class Engine
         s.FollowVoice = fresh.FollowVoice;
         s.NoiseGateLevel = fresh.NoiseGateLevel;
         s.BoostDb = fresh.BoostDb;
+        s.KeepOriginal = fresh.KeepOriginal;
         s.BufferMs = fresh.BufferMs;
+        s.PcMic = fresh.PcMic;
         s.HdRawAudio = fresh.HdRawAudio;
         s.KeepWifiAwake = fresh.KeepWifiAwake;
         s.CompactOnTop = fresh.CompactOnTop;
